@@ -36,7 +36,8 @@ public sealed record IndexItem(
     long? RunTimeTicks,
     string? FolderName,
     string? FileName,
-    List<IndexStream>? MediaStreams);
+    List<IndexStream>? MediaStreams,
+    List<IndexSegment>? Segments = null);
 
 /// <summary>An audio or subtitle track, as the index reads its languages;
 /// or the video, as the index names it (its size, codec and range).</summary>
@@ -68,7 +69,7 @@ internal static class IndexItems
     /// `after` (an ID, or none for the start), at most `limit`. Ordered by
     /// ID, so items added or removed meanwhile never shift the pages.
     /// </summary>
-    public static IndexPage Page(ILibraryManager library, string? after, int limit)
+    public static IndexPage Page(ILibraryManager library, string? after, int limit, Func<BaseItem, List<IndexSegment>?>? segments = null)
     {
         var all = new SortedDictionary<string, Guid>(StringComparer.Ordinal);
         foreach (var folder in Libraries(library))
@@ -97,7 +98,7 @@ internal static class IndexItems
             }
 
             last = id;
-            if (library.GetItemById(Guid.ParseExact(id, "N")) is { } item && Of(item, folder) is { } it)
+            if (library.GetItemById(Guid.ParseExact(id, "N")) is { } item && Of(item, folder, segments) is { } it)
             {
                 items.Add(it);
             }
@@ -115,7 +116,7 @@ internal static class IndexItems
         string.CompareOrdinal(a.ToString("N"), b.ToString("N")) <= 0 ? a : b;
 
     /// <summary>The items among ids that are still in a library.</summary>
-    public static List<IndexItem> ByIds(ILibraryManager library, IEnumerable<Guid> ids)
+    public static List<IndexItem> ByIds(ILibraryManager library, IEnumerable<Guid> ids, Func<BaseItem, List<IndexSegment>?>? segments = null)
     {
         var libraries = Libraries(library).ToHashSet();
         var items = new List<IndexItem>();
@@ -127,7 +128,7 @@ internal static class IndexItems
             }
 
             var folder = library.GetCollectionFolders(item).Select(f => f.Id).Where(libraries.Contains).Aggregate(Guid.Empty, (a, b) => a == Guid.Empty ? b : Lower(a, b));
-            if (folder != Guid.Empty && Of(item, folder) is { } it)
+            if (folder != Guid.Empty && Of(item, folder, segments) is { } it)
             {
                 items.Add(it);
             }
@@ -142,8 +143,12 @@ internal static class IndexItems
             .Select(f => Guid.TryParse(f.ItemId, out var id) ? id : Guid.Empty)
             .Where(id => id != Guid.Empty);
 
-    /// <summary>An item as the index keeps it; null for another kind.</summary>
-    internal static IndexItem? Of(BaseItem item, Guid libraryId)
+    /// <summary>
+    /// An item as the index keeps it, a film's or an episode's media
+    /// segments by version with it when segments reads them; null for
+    /// another kind.
+    /// </summary>
+    internal static IndexItem? Of(BaseItem item, Guid libraryId, Func<BaseItem, List<IndexSegment>?>? segments = null)
     {
         var type = item switch
         {
@@ -208,7 +213,8 @@ internal static class IndexItems
             item.RunTimeTicks,
             folderName,
             fileName,
-            streams);
+            streams,
+            item is Movie or Episode ? segments?.Invoke(item) : null);
     }
 
     // The last name of a path, slashes or backslashes; null when there's none.

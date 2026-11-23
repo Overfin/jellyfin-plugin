@@ -1,0 +1,161 @@
+using System.Collections.Generic;
+using System.Linq;
+using Overfin.Jellyfin;
+using Xunit;
+
+namespace Overfin.Jellyfin.Tests;
+
+public class DeliveriesTests
+{
+    // Jellyfin 12.2's command lines, as the delivery spike read them (the
+    // file's path replaced).
+    private const string H264At720 = "-analyzeduration 200M -probesize 1G  -i file:\"/media/x.mkv\" -map_metadata -1 -map_chapters -1 -threads 0 -map 0:0 -map 0:1 -map -0:s -codec:v:0 libx264 -preset veryfast -crf 23 -maxrate 3000000 -bufsize 6000000 -x264opts:0 subme=0:me_range=16:rc_lookahead=10:me=hex:open_gop=0 -force_key_frames:0 \"expr:gte(t,n_forced*6)\" -sc_threshold:v:0 0 -vf \"setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,scale=trunc(min(max(iw\\,ih*a)\\,min(1280\\,720*a))/2)*2:trunc(min(max(iw/a\\,ih)\\,min(1280/a\\,720))/2)*2,format=yuv420p\" -codec:a:0 libfdk_aac -ac 2 -ab 192000 -af \"volume=2\" -copyts -avoid_negative_ts disabled -max_muxing_queue_size 2048 -f hls -max_delay 5000000 -hls_time 6 -hls_segment_type mpegts -start_number 0 -hls_segment_filename \"/cache/transcodes/8ebc5657beaabe475197e57c855191b2%d.ts\" -hls_playlist_type vod -hls_list_size 0 -y \"/cache/transcodes/8ebc5657beaabe475197e57c855191b2.m3u8\"";
+
+    private const string DvCopy = "-analyzeduration 200M -probesize 1G -fflags +genpts  -i file:\"/media/x.mkv\" -map_metadata -1 -map_chapters -1 -threads 0 -map 0:0 -map 0:1 -map -0:s -codec:v:0 copy -tag:v:0 hvc1 -strict -2 -bsf:v hevc_mp4toannexb -start_at_zero -codec:a:0 copy -copyts -avoid_negative_ts disabled -max_muxing_queue_size 2048 -f hls -max_delay 5000000 -hls_time 6 -hls_segment_type fmp4 -hls_fmp4_init_filename \"fc64eea8dbc7b5a7121231a64a85e08a-1.mp4\" -start_number 0 -hls_segment_filename \"/cache/transcodes/fc64eea8dbc7b5a7121231a64a85e08a%d.mp4\" -hls_playlist_type vod -hls_list_size 0 -y \"/cache/transcodes/fc64eea8dbc7b5a7121231a64a85e08a.m3u8\"";
+
+    private const string WidthOnly = "-map 0:0 -map 0:1 -codec:v:0 libx264 -maxrate 1000000 -vf \"scale=trunc(min(max(iw\\,ih*a)\\,960)/2)*2:trunc(ow/a/2)*2,format=yuv420p\" -codec:a:0 libfdk_aac -ac 2 -hls_segment_type mpegts";
+
+    private static Source Hd(bool hdr = false) => new(1920, 1080, hdr, 6, "h264", "eac3", [(0, false), (1, false), (2, false)]);
+
+    [Fact]
+    public void ReadsWhatWasMade()
+    {
+        var m = Made.Parse(H264At720);
+        Assert.False(m.VideoCopied);
+        Assert.Equal("h264", m.VideoCodec);
+        Assert.Equal(3000000, m.VideoBitrate);
+        Assert.Equal(720, m.ScaleHeight);
+        Assert.Equal((1280, 720), m.Size(Hd()));
+        Assert.False(m.ToneMapped);
+        Assert.Equal("aac", m.AudioCodec);
+        Assert.Equal(2, m.AudioChannels);
+        Assert.Equal(1, m.AudioStreamIndex);
+        Assert.Equal("ts", m.Segments);
+
+        var dv = Made.Parse(DvCopy);
+        Assert.True(dv.VideoCopied);
+        Assert.True(dv.AudioCopied);
+        Assert.Equal("mp4", dv.Segments);
+        Assert.Null(dv.VideoCodec);
+
+        var w = Made.Parse(WidthOnly);
+        Assert.Equal((960, 540), w.Size(Hd()));
+    }
+
+    [Fact]
+    public void ChecksWhatWasMade()
+    {
+        var order = new DeliveryOrder
+        {
+            ItemId = new string('1', 32), SourceId = new string('1', 32), Segments = "ts",
+            Video = new DeliveryVideo { Codec = "h264", MaxHeight = 720, MaxBitrate = 3_000_000 },
+            Audio = new DeliveryAudio { Index = 1, Codec = "aac", Channels = 2 },
+        };
+        Assert.Empty(Made.Parse(H264At720).Differences(order, Hd()));
+
+        // Asked 1080p at 1 Mbps, Jellyfin made 540p: refused.
+        order.Video.MaxHeight = 1080;
+        order.Video.MaxBitrate = 1_000_000;
+        Assert.Contains("height-cap", Made.Parse(WidthOnly).Differences(order, Hd()));
+
+        // A bitrate lower than asked is fine; higher is not.
+        order.Video.MaxHeight = 720;
+        order.Video.MaxBitrate = 8_000_000;
+        Assert.Empty(Made.Parse(H264At720).Differences(order, Hd()));
+        order.Video.MaxBitrate = 2_000_000;
+        Assert.Contains("bitrate-over", Made.Parse(H264At720).Differences(order, Hd()));
+        order.Video.MaxBitrate = 3_000_000;
+
+        // An HDR picture made SDR when asked to keep it, and the other way.
+        Assert.Contains("not-tone-mapped", Made.Parse(H264At720).Differences(new DeliveryOrder
+        {
+            Segments = "ts", Video = new DeliveryVideo { Codec = "h264", MaxHeight = 720, MaxBitrate = 3_000_000, ToneMap = true },
+            Audio = order.Audio,
+        }, Hd(hdr: true)));
+
+        // Another audio stream, more channels, other segments, the video copied.
+        order.Audio.Index = 2;
+        Assert.Contains("audio-stream", Made.Parse(H264At720).Differences(order, Hd()));
+        order.Audio.Index = 1;
+        order.Audio.Channels = 1;
+        Assert.Contains("audio-channels", Made.Parse(H264At720).Differences(order, Hd()));
+        order.Audio.Channels = 2;
+        order.Segments = "mp4";
+        Assert.Contains("segments", Made.Parse(H264At720).Differences(order, Hd()));
+        Assert.Contains("video-copied", Made.Parse(DvCopy).Differences(order, Hd()));
+    }
+
+    [Fact]
+    public void NumbersStreamsAsJellyfinDoes()
+    {
+        // A subtitle file beside the video is numbered first by Jellyfin;
+        // ffmpeg counts the file's own streams only.
+        var streams = new List<(int, bool)> { (0, true), (1, false), (2, false), (3, false) };
+        Assert.Equal(1, DeliveryRules.JellyfinIndex(streams, 0));
+        Assert.Equal(3, DeliveryRules.JellyfinIndex(streams, 2));
+        Assert.Equal(-1, DeliveryRules.JellyfinIndex(streams, 3));
+    }
+
+    [Fact]
+    public void QueryHasClosedValuesOnly()
+    {
+        var o = new DeliveryOrder
+        {
+            ItemId = new string('a', 32), SourceId = new string('b', 32), Segments = "mp4",
+            Video = new DeliveryVideo { Codec = "hevc", MaxHeight = 720, MaxBitrate = 3_000_000, ToneMap = true },
+            Audio = new DeliveryAudio { Index = 1, Copy = true },
+        };
+        var d = new Delivery { Id = new string('c', 32), DeviceId = "overfin-delivery-cccccccccccc", Order = o, Source = Hd() };
+        var q = DeliveryRules.Query(o, d, Hd()).Split('&').ToDictionary(p => p.Split('=')[0], p => System.Uri.UnescapeDataString(p.Split('=')[1]));
+        Assert.Equal(new string('b', 32), q["MediaSourceId"]);
+        Assert.Equal(new string('c', 32), q["PlaySessionId"]);
+        Assert.Equal("720", q["MaxHeight"]);
+        Assert.Equal("1280", q["MaxWidth"]);
+        Assert.Equal("SDR", q["hevc-rangetype"]);
+        Assert.Equal("eac3", q["AudioCodec"]);
+        Assert.Equal("true", q["AllowAudioStreamCopy"]);
+        Assert.False(q.ContainsKey("ApiKey"));
+        Assert.False(q.ContainsKey("api_key"));
+    }
+
+    [Fact]
+    public void RefusesMalformedOrders()
+    {
+        var good = new DeliveryOrder { ItemId = new string('a', 32), SourceId = new string('b', 32), Segments = "ts", Video = new DeliveryVideo { Copy = true } };
+        DeliveryRules.Validate(good);
+        foreach (var bad in new[]
+        {
+            new DeliveryOrder { ItemId = "../x", SourceId = new string('b', 32), Segments = "ts", Video = new DeliveryVideo { Copy = true } },
+            new DeliveryOrder { ItemId = new string('A', 32), SourceId = new string('b', 32), Segments = "ts", Video = new DeliveryVideo { Copy = true } },
+            new DeliveryOrder { ItemId = new string('a', 32), SourceId = new string('b', 32), Segments = "m3u8", Video = new DeliveryVideo { Copy = true } },
+            new DeliveryOrder { ItemId = new string('a', 32), SourceId = new string('b', 32), Segments = "ts", Video = new DeliveryVideo { Codec = "-vf evil", MaxHeight = 720, MaxBitrate = 1_000_000 } },
+            new DeliveryOrder { ItemId = new string('a', 32), SourceId = new string('b', 32), Segments = "ts", Video = new DeliveryVideo { Codec = "h264", MaxHeight = 99999, MaxBitrate = 1_000_000 } },
+            new DeliveryOrder { ItemId = new string('a', 32), SourceId = new string('b', 32), Segments = "ts", Audio = new DeliveryAudio { Index = 1, Codec = "aac", Channels = 99 } },
+            new DeliveryOrder { ItemId = new string('a', 32), SourceId = new string('b', 32), Segments = "ts" },
+            new DeliveryOrder { ItemId = new string('a', 32), SourceId = new string('b', 32), Segments = "ts", StartTicks = -1, Video = new DeliveryVideo { Copy = true } },
+        })
+        {
+            Assert.Throws<DeliveryRefusedException>(() => DeliveryRules.Validate(bad));
+        }
+    }
+
+    [Fact]
+    public void SegmentsOfAPlaylist()
+    {
+        var p = "#EXTM3U\n#EXT-X-MAP:URI=\"hls1/main/-1.mp4?a=b\"\n#EXTINF:6.0, nodesc\nhls1/main/0.mp4?a=b\n#EXTINF:6.0, nodesc\nhls1/main/1.mp4?a=b\n#EXT-X-ENDLIST\n";
+        Assert.Equal(new List<string> { "hls1/main/0.mp4?a=b", "hls1/main/1.mp4?a=b" }, DeliveryRules.Segments(p));
+        Assert.True(Made.IsOutputStem("fc64eea8dbc7b5a7121231a64a85e08a"));
+        Assert.False(Made.IsOutputStem("../etc"));
+    }
+
+    [Fact]
+    public void TasksThatMakeSegments()
+    {
+        Assert.True(SegmentRules.MakesSegments("TaskExtractMediaSegments", "Media Segment Scan"));
+        Assert.True(SegmentRules.MakesSegments("CPBIntroSkipperDetectIntroductions", "Detect Intros"));
+        Assert.False(SegmentRules.MakesSegments("DeleteTranscodeFiles", "Clean Transcode Directory"));
+        var a = new List<IndexSegment> { new("s", "Intro", 0, 10), new("s", "Outro", 90, 100) };
+        Assert.Equal(SegmentRules.Digest(a), SegmentRules.Digest(Enumerable.Reverse(a)));
+        Assert.NotEqual(SegmentRules.Digest(a), SegmentRules.Digest(a.Take(1)));
+    }
+}

@@ -43,9 +43,11 @@ public class OverfinController : ControllerBase
     private readonly IMediaEncoder _encoder;
     private readonly ISubtitleEncoder _subtitles;
     private readonly ChangeFeed _feed;
+    private readonly SegmentReader _segments;
 
-    public OverfinController(IServerApplicationHost host, ILibraryManager library, IMediaSourceManager sources, IMediaEncoder encoder, ISubtitleEncoder subtitles, ChangeFeed feed)
+    public OverfinController(IServerApplicationHost host, ILibraryManager library, IMediaSourceManager sources, IMediaEncoder encoder, ISubtitleEncoder subtitles, ChangeFeed feed, SegmentReader segments)
     {
+        _segments = segments;
         _host = host;
         _library = library;
         _sources = sources;
@@ -61,7 +63,8 @@ public class OverfinController : ControllerBase
     /// GET /Overfin/Items?after=&amp;limit= : the films, series, seasons and
     /// episodes of every library, as Overfin's index keeps them, by ID, after
     /// `after`; or, with ids (at most 200, comma-separated), those of them
-    /// still in a library. Never a path (IndexItem).
+    /// still in a library. Never a path (IndexItem). Films and episodes come
+    /// with their media segments, by version.
     /// </summary>
     [HttpGet("Items")]
     public ActionResult<IndexPage> Items([FromQuery] string? after, [FromQuery] int limit = 500, [FromQuery] string? ids = null)
@@ -82,7 +85,7 @@ public class OverfinController : ControllerBase
                 }
             }
 
-            return new IndexPage(IndexItems.ByIds(_library, list), null);
+            return new IndexPage(IndexItems.ByIds(_library, list, _segments.Of), null);
         }
 
         if (limit < 1 || limit > MaxPage || (after is not null && !Guid.TryParseExact(after, "N", out _)))
@@ -90,7 +93,7 @@ public class OverfinController : ControllerBase
             return NotFound();
         }
 
-        return IndexItems.Page(_library, after?.ToLowerInvariant(), limit);
+        return IndexItems.Page(_library, after?.ToLowerInvariant(), limit, _segments.Of);
     }
 
     /// <summary>

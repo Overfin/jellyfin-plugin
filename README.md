@@ -24,9 +24,26 @@ What it does:
   series, seasons and episodes as Overfin's index keeps them, by ID, so
   pages never shift. Never a path: a film's file and folder names, a
   series' folder name.
+  Films and episodes come with their media segments (skip markers), by
+  version.
 - `GET /Overfin/Changes?generation=&since=`: Jellyfin's own library events
   (added, changed, removed), numbered, kept in memory: a new generation at
-  each start, when Overfin reads the library again.
+  each start, when Overfin reads the library again. Items whose media
+  segments changed are in it too, once a task that makes them ends
+  (Jellyfin's segment scan, Intro Skipper's).
+- `GET /Overfin/Encoders`: what this Jellyfin encodes now (codecs, on a GPU
+  or not, tone mapping or not).
+- `POST /Overfin/Deliveries`: a remux or a transcode made by Jellyfin's own
+  HLS for Overfin's order (Jellyfin's IDs and closed values: segments, the
+  picture copied or converted, the audio stream copied or converted, where
+  to start). It answers once Jellyfin made the first segment, with the
+  delivery's ID, what Jellyfin really made (read from its ffmpeg command
+  line) and its media playlist; a delivery made otherwise than ordered is
+  stopped and refused (409, a closed code).
+  `POST /Overfin/Deliveries/{id}/Ping` keeps one alive (a paused player);
+  `DELETE /Overfin/Deliveries/{id}` stops one, `DELETE /Overfin/Deliveries`
+  all. One with neither a segment read nor a ping for two minutes is
+  stopped.
 
 ## Building
 

@@ -11,10 +11,20 @@ these rules. A change that breaks one is a bug. Overfin's own rules are in its
    gets a 404. Until Overfin sets it, no one gets in.
 2. The plugin only reads: it never changes an item, a user, a setting or a
    file, and never writes into media folders.
+   - Exception: for Overfin's deliveries (rule 8) it starts, keeps alive
+     and stops Jellyfin's own transcodes, and deletes what is left of
+     their files in Jellyfin's transcode folder only, by the names Jellyfin
+     gave them.
 3. It calls nothing on the network.
+   - Exception: a delivery's start asks Jellyfin itself, on its own
+     loopback address, for the delivery's media playlist and first
+     segment, with the key Overfin's request carried (no other
+     credential), following no redirect.
 4. Its answers carry only what each route says: no paths and no user data;
    file and folder names only from the index's route (a film's file and
-   folder, a series' folder).
+   folder, a series' folder). A delivery's answer is its ID, closed values
+   and Jellyfin's media playlist (segment addresses relative to Jellyfin's
+   own route, no key in them).
 5. Its releases are built by this repository's CI from a tag, with actions and
    dependencies pinned, and Overfin pins the version it ships.
 6. It runs only Jellyfin's own ffmpeg, without a shell, with fixed
@@ -30,6 +40,19 @@ these rules. A change that breaks one is a bug. Overfin's own rules are in its
    index, 4 MB for a subtitle block (16 MB once uncompressed), 4 GB walked for
    one stretch. It runs within the same time limit and four-at-once as ffmpeg
    (rule 6). Anything it doesn't expect, it leaves to ffmpeg.
+8. Deliveries take Jellyfin's IDs and closed values only: segments `ts` or
+   `mp4`; a picture copied or converted to h264, hevc or av1, 144 to 4320
+   lines, 0.1 to 200 Mb/s, tone mapped or not; an audio stream by index,
+   copied or converted to aac, ac3, eac3, mp3, opus or flac, 1 to 8
+   channels; a start time. Only a film's or an episode's file on disk. The
+   ffmpeg arguments are Jellyfin's own, which Jellyfin builds from those
+   values; the plugin reads them when ffmpeg starts and at each restart (a
+   seek), and stops a delivery made otherwise than ordered (another codec,
+   size, bitrate above the one ordered, tone mapping, audio stream,
+   channels or segments), answering a closed code. At most 32 run at once.
+   A delivery with neither a segment read nor a ping for two minutes is
+   stopped (its watchdog); every one is stopped when Overfin asks (at its
+   start) and when Jellyfin stops. Deliveries are kept in memory only.
 
 ## Reporting a vulnerability
 
