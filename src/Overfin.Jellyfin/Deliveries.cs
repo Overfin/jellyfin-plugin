@@ -56,6 +56,13 @@ public sealed class DeliveryVideo
 
     /// <summary>An HDR picture mapped to SDR; false keeps HDR (a GPU path only).</summary>
     public bool ToneMap { get; set; }
+
+    /// <summary>
+    /// Whether the height was asked: false when only a bitrate was (a lower
+    /// quality), so Jellyfin's own size for that bitrate is what was asked.
+    /// Absent counts as asked (the strict check).
+    /// </summary>
+    public bool? HeightAsked { get; set; }
 }
 
 /// <summary>The audio stream, by Jellyfin's index: copied, or converted to a codec and channels.</summary>
