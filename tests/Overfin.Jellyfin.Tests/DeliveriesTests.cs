@@ -73,6 +73,18 @@ public class DeliveriesTests
             Audio = order.Audio,
         }, Hd(hdr: true)));
 
+        // Tone mapping asked of a picture Jellyfin holds as SDR: refused
+        // before ffmpeg starts, and never taken as done; Jellyfin 12.2's
+        // tonemapx on the CPU is.
+        var toneMap = new DeliveryVideo { Codec = "h264", MaxHeight = 720, MaxBitrate = 3_000_000, ToneMap = true };
+        Assert.Equal("sdr-to-jellyfin", Assert.Throws<DeliveryRefusedException>(() => DeliveryRules.CheckRange(toneMap, Hd())).Message);
+        DeliveryRules.CheckRange(toneMap, Hd(hdr: true));
+        DeliveryRules.CheckRange(new DeliveryVideo { Copy = true }, Hd());
+        var mapped = new DeliveryOrder { Segments = "ts", Video = toneMap, Audio = order.Audio };
+        Assert.Contains("not-tone-mapped", Made.Parse(H264At720).Differences(mapped, Hd()));
+        Assert.Empty(Made.Parse(H264At720.Replace("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,", System.StringComparison.Ordinal)
+            .Replace(",format=yuv420p", ",tonemapx=tonemap=bt2390:desat=0:peak=100:t=bt709:m=bt709:p=bt709:format=yuv420p", System.StringComparison.Ordinal)).Differences(mapped, Hd(hdr: true)));
+
         // Another audio stream, more channels, other segments, the video copied.
         order.Audio.Index = 2;
         Assert.Contains("audio-stream", Made.Parse(H264At720).Differences(order, Hd()));

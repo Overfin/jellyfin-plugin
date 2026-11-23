@@ -194,6 +194,9 @@ public sealed class Deliveries : BackgroundService
         }
 
         var hardware = Hardware;
+        // Jellyfin 12.2 tone maps on the GPU only with its setting on; on
+        // the CPU it always does with tonemapx (IsSwTonemapAvailable reads
+        // no setting), for a picture its own reading holds as HDR.
         var toneMapping = hardware ? _server.GetEncodingOptions().EnableTonemapping : _encoder.SupportsFilter("tonemapx");
         return new EncodersAnswer(video, audio, hardware, toneMapping);
     }
@@ -567,6 +570,8 @@ public sealed class Deliveries : BackgroundService
             {
                 throw new DeliveryRefusedException("no-tone-mapping");
             }
+
+            DeliveryRules.CheckRange(v, s);
         }
 
         if (o.Audio is { Copy: false } a && !Made.AudioEncoders[a.Codec!].Any(_encoder.SupportsEncoder))
@@ -642,6 +647,20 @@ internal static class DeliveryRules
 
     internal static readonly string[] AllRanges =
         ["SDR", "HDR10", "HDR10Plus", "HLG", "DOVI", "DOVIWithHDR10", "DOVIWithHLG", "DOVIWithSDR", "DOVIWithHDR10Plus", "DOVIWithEL", "DOVIWithELHDR10Plus", "DOVIInvalid"];
+
+    /// <summary>
+    /// Tone mapping asked for a picture Jellyfin holds as SDR: Jellyfin
+    /// decides from its own reading of the file (the stream's colour
+    /// transfer), not from Overfin's, so it would only relabel the picture
+    /// BT.709, never map it. Refused before ffmpeg starts.
+    /// </summary>
+    internal static void CheckRange(DeliveryVideo v, Source s)
+    {
+        if (v is { Copy: false, ToneMap: true } && !s.Hdr)
+        {
+            throw new DeliveryRefusedException("sdr-to-jellyfin");
+        }
+    }
 
     internal static void Validate(DeliveryOrder o)
     {

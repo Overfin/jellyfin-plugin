@@ -207,7 +207,7 @@ internal sealed partial class Made
                     d.Add("bitrate-over");
                 }
 
-                if (s.Hdr && v.ToneMap != ToneMapped)
+                if ((s.Hdr || v.ToneMap) && v.ToneMap != ToneMapped)
                 {
                     d.Add(ToneMapped ? "tone-mapped" : "not-tone-mapped");
                 }
