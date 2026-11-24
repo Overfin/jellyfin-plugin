@@ -25,8 +25,9 @@ these rules. A change that breaks one is a bug. Overfin's own rules are in its
    folder, a series' folder). A delivery's answer is its ID, closed values
    and Jellyfin's media playlist (segment addresses relative to Jellyfin's
    own route, no key in them).
-5. Its releases are built by this repository's CI from a tag, with actions and
-   dependencies pinned, and Overfin pins the version it ships.
+5. It's built from source into Overfin's backend image, at the commit Overfin
+   pins (checked after the checkout), with its dependencies pinned; Overfin
+   checks at start that the plugin's version is the one it ships.
 6. It runs only Jellyfin's own ffmpeg, without a shell, with fixed
    arguments: the item, version and track by Jellyfin's IDs, times as numbers
    it checked, the path Jellyfin keeps for the file, always read as a file.

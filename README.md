@@ -57,14 +57,14 @@ dotnet build -c Release src/Overfin.Jellyfin
 
 ## How it's made
 
-Overfin's Jellyfin plugin is designed by Overfin's maintainer, who makes the
+Overfin's Jellyfin plugin is designed by its maintainer, who makes the
 architecture, security and product decisions, and written by Claude
 (Anthropic's AI); Claude's commits carry a `Co-Authored-By: Claude` trailer.
-It's written from Jellyfin's plugin interfaces only, with no code copied from
-Jellyfin or other plugins, and it hasn't had an independent security review
-yet.
+The code is checked by its tests; it hasn't had an independent security
+review yet.
 
 ## License
 
 GPL-3.0 (it's built against Jellyfin's GPL assemblies). Overfin itself is MIT:
-it talks to the plugin over HTTP only.
+it talks to the plugin over HTTP only. The plugin is written from Jellyfin's
+plugin interfaces only, with no code copied from Jellyfin or other plugins.
