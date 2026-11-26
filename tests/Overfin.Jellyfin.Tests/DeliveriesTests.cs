@@ -135,6 +135,58 @@ public class DeliveriesTests
         Assert.False(q.ContainsKey("api_key"));
     }
 
+    // The query's other cases: a picture copied (its codec Jellyfin's,
+    // every range type taken), the audio converted (its channels, a
+    // bitrate for its channels), the height capped at the file's, no
+    // width when the file's size isn't known, HDR kept when not tone
+    // mapped; without audio, no audio member.
+    [Fact]
+    public void QueryForEachKindOfOrder()
+    {
+        static Dictionary<string, string> Q(DeliveryOrder o, Source s) =>
+            DeliveryRules.Query(o, new Delivery { Id = new string('c', 32), DeviceId = "d", Order = o, Source = s }, s)
+                .Split('&').ToDictionary(p => p.Split('=')[0], p => System.Uri.UnescapeDataString(p.Split('=')[1]));
+        var ids = (Item: new string('a', 32), Source: new string('b', 32));
+
+        var copy = Q(new DeliveryOrder { ItemId = ids.Item, SourceId = ids.Source, Segments = "ts", Video = new DeliveryVideo { Copy = true },
+            Audio = new DeliveryAudio { Index = 2, Codec = "aac", Channels = 6 } }, Hd(hdr: true));
+        Assert.Equal("h264", copy["VideoCodec"]);
+        Assert.Equal("true", copy["AllowVideoStreamCopy"]);
+        Assert.Equal(string.Join(',', DeliveryRules.AllRanges), copy["h264-rangetype"]);
+        Assert.False(copy.ContainsKey("MaxHeight"));
+        Assert.Equal("2", copy["AudioStreamIndex"]);
+        Assert.Equal("aac", copy["AudioCodec"]);
+        Assert.Equal("false", copy["AllowAudioStreamCopy"]);
+        Assert.Equal("6", copy["TranscodingMaxAudioChannels"]);
+        Assert.Equal("6", copy["MaxAudioChannels"]);
+        Assert.Equal("384000", copy["AudioBitrate"]);
+
+        var stereo = Q(new DeliveryOrder { ItemId = ids.Item, SourceId = ids.Source, Segments = "ts",
+            Audio = new DeliveryAudio { Index = 1, Codec = "aac", Channels = 2 } }, Hd());
+        Assert.Equal("192000", stereo["AudioBitrate"]);
+        Assert.False(stereo.ContainsKey("VideoCodec"));
+
+        // 2160p asked of a 1080p file: 1080p, its width with it.
+        var capped = Q(new DeliveryOrder { ItemId = ids.Item, SourceId = ids.Source, Segments = "mp4",
+            Video = new DeliveryVideo { Codec = "h264", MaxHeight = 2160, MaxBitrate = 20_000_000 } }, Hd(hdr: true));
+        Assert.Equal("1080", capped["MaxHeight"]);
+        Assert.Equal("1920", capped["MaxWidth"]);
+        Assert.Equal("SDR,HDR10,HLG", capped["h264-rangetype"]);
+        Assert.False(capped.ContainsKey("AudioStreamIndex"));
+
+        // A file whose size Jellyfin doesn't know: the height asked, no width.
+        var unknown = Q(new DeliveryOrder { ItemId = ids.Item, SourceId = ids.Source, Segments = "ts",
+            Video = new DeliveryVideo { Codec = "h264", MaxHeight = 720, MaxBitrate = 3_000_000 } }, new Source(null, null, false, null, null, null, []));
+        Assert.Equal("720", unknown["MaxHeight"]);
+        Assert.False(unknown.ContainsKey("MaxWidth"));
+
+        // Copied with codecs Jellyfin didn't read: h264 and aac.
+        var blind = Q(new DeliveryOrder { ItemId = ids.Item, SourceId = ids.Source, Segments = "ts", Video = new DeliveryVideo { Copy = true },
+            Audio = new DeliveryAudio { Index = 1, Copy = true } }, new Source(null, null, false, null, null, null, []));
+        Assert.Equal("h264", blind["VideoCodec"]);
+        Assert.Equal("aac", blind["AudioCodec"]);
+    }
+
     [Fact]
     public void RefusesMalformedOrders()
     {
