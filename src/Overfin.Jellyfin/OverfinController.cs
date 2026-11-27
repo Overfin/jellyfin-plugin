@@ -12,6 +12,7 @@ using MediaBrowser.Model.MediaInfo;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 
 namespace Overfin.Jellyfin;
 
@@ -44,9 +45,11 @@ public class OverfinController : ControllerBase
     private readonly ISubtitleEncoder _subtitles;
     private readonly ChangeFeed _feed;
     private readonly SegmentReader _segments;
+    private readonly ILogger<OverfinController> _log;
 
-    public OverfinController(IServerApplicationHost host, ILibraryManager library, IMediaSourceManager sources, IMediaEncoder encoder, ISubtitleEncoder subtitles, ChangeFeed feed, SegmentReader segments)
+    public OverfinController(IServerApplicationHost host, ILibraryManager library, IMediaSourceManager sources, IMediaEncoder encoder, ISubtitleEncoder subtitles, ChangeFeed feed, SegmentReader segments, ILogger<OverfinController> log)
     {
+        _log = log;
         _segments = segments;
         _host = host;
         _library = library;
@@ -93,7 +96,7 @@ public class OverfinController : ControllerBase
             return NotFound();
         }
 
-        return IndexItems.Page(_library, after?.ToLowerInvariant(), limit, _segments.Of);
+        return IndexItems.Page(_library, after?.ToLowerInvariant(), limit, _segments.Of, m => _log.LogInformation("{Times}", m));
     }
 
     /// <summary>

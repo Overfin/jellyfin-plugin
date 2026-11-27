@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using Jellyfin.Data.Enums;
@@ -69,30 +70,66 @@ internal static class IndexItems
     /// `after` (an ID, or none for the start), at most `limit`. Ordered by
     /// ID, so items added or removed meanwhile never shift the pages.
     /// </summary>
-    public static IndexPage Page(ILibraryManager library, string? after, int limit, Func<BaseItem, List<IndexSegment>?>? segments = null)
+    public static IndexPage Page(ILibraryManager library, string? after, int limit, Func<BaseItem, List<IndexSegment>?>? segments = null, Action<string>? log = null)
     {
+        var page = Stopwatch.StartNew();
+        if (after is null)
+        {
+            Times.Start();
+        }
+
         // A reading starts with no `after`: the order is built then, once,
         // and its later pages reuse it, so a page costs its own items only.
         var order = after is null ? Orders.Build(() => Order(library)) : Orders.Get(() => Order(library));
+        var t = new PageTimes { Order = page.Elapsed };
+        var timedSegments = segments is null ? null : (Func<BaseItem, List<IndexSegment>?>)(x =>
+        {
+            var sw = Stopwatch.StartNew();
+            var found = segments(x);
+            t.Segments += sw.Elapsed;
+            return found;
+        });
         var items = new List<IndexItem>();
         string? last = null;
         for (var i = order.Start(after); i < order.Count; i++)
         {
             if (items.Count == limit)
             {
+                Times.Add(t, items.Count, page.Elapsed);
                 return new IndexPage(items, last);
             }
 
             var (id, folder) = order[i];
             last = id;
-            if (library.GetItemById(Guid.ParseExact(id, "N")) is { } item && Of(item, folder, segments) is { } it)
+            var w = Stopwatch.StartNew();
+            var item = library.GetItemById(Guid.ParseExact(id, "N"));
+            t.Lookup += w.Elapsed;
+            if (item is null)
+            {
+                continue;
+            }
+
+            w.Restart();
+            var before = t.Segments;
+            var it = Of(item, folder, timedSegments);
+            t.Describe += w.Elapsed - (t.Segments - before);
+            if (it is not null)
             {
                 items.Add(it);
             }
         }
 
+        Times.Add(t, items.Count, page.Elapsed);
+        if (log is not null && Times.Summary() is { } summary)
+        {
+            log(summary);
+        }
+
         return new IndexPage(items, null);
     }
+
+    // Where a whole reading's time goes, logged at its last page.
+    private static readonly ReadingTimes Times = new();
 
     // The order of a reading, kept between its pages.
     private static readonly OrderCache Orders = new(TimeSpan.FromMinutes(10), () => DateTime.UtcNow);
@@ -331,5 +368,74 @@ internal sealed class OrderCache
         }
 
         return Build(make);
+    }
+}
+
+/// <summary>Where one page's time went.</summary>
+internal sealed class PageTimes
+{
+    public TimeSpan Order;
+    public TimeSpan Lookup;
+    public TimeSpan Describe;
+    public TimeSpan Segments;
+}
+
+/// <summary>
+/// Where a whole reading's time went, page by page, from its first page
+/// to its last: inside the plugin by step, and outside it (the caller's
+/// time between pages, the network).
+/// </summary>
+internal sealed class ReadingTimes
+{
+    private readonly object _lock = new();
+    private Stopwatch? _wall;
+    private readonly PageTimes _sum = new();
+    private TimeSpan _pages;
+    private TimeSpan _slowest;
+    private int _count;
+    private int _items;
+
+    public void Start()
+    {
+        lock (_lock)
+        {
+            _wall = Stopwatch.StartNew();
+            (_sum.Order, _sum.Lookup, _sum.Describe, _sum.Segments) = (default, default, default, default);
+            (_pages, _slowest, _count, _items) = (default, default, 0, 0);
+        }
+    }
+
+    public void Add(PageTimes t, int items, TimeSpan page)
+    {
+        lock (_lock)
+        {
+            _sum.Order += t.Order;
+            _sum.Lookup += t.Lookup;
+            _sum.Describe += t.Describe;
+            _sum.Segments += t.Segments;
+            _pages += page;
+            _slowest = page > _slowest ? page : _slowest;
+            _count++;
+            _items += items;
+        }
+    }
+
+    /// <summary>The reading's times, once, or null when no reading started.</summary>
+    public string? Summary()
+    {
+        lock (_lock)
+        {
+            if (_wall is null)
+            {
+                return null;
+            }
+
+            var wall = _wall.Elapsed;
+            _wall = null;
+            static string S(TimeSpan d) => d.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
+            return $"Index read: {_items} items in {_count} pages, {S(wall)} from first page to last: in the plugin {S(_pages)} " +
+                $"(order {S(_sum.Order)}, item lookups {S(_sum.Lookup)}, facts and streams {S(_sum.Describe)}, segments {S(_sum.Segments)}; " +
+                $"slowest page {S(_slowest)}), between pages {S(wall - _pages)}";
+        }
     }
 }

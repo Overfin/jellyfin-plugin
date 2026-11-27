@@ -60,4 +60,24 @@ public class IndexItemsTests
         Assert.NotSame(second, cache.Build(Make));
         Assert.Equal(3, built);
     }
+
+    // A reading's times are told once, at its last page, and only for a
+    // reading that started.
+    [Fact]
+    public void ReadingTimesOnce()
+    {
+        var times = new ReadingTimes();
+        Assert.Null(times.Summary());
+        times.Start();
+        times.Add(new PageTimes { Order = TimeSpan.FromSeconds(1), Lookup = TimeSpan.FromSeconds(2) }, 1000, TimeSpan.FromSeconds(4));
+        times.Add(new PageTimes { Segments = TimeSpan.FromSeconds(3) }, 500, TimeSpan.FromSeconds(5));
+        var summary = times.Summary();
+        Assert.NotNull(summary);
+        Assert.Contains("1500 items in 2 pages", summary);
+        Assert.Contains("in the plugin 9.0 s", summary);
+        Assert.Contains("order 1.0 s, item lookups 2.0 s", summary);
+        Assert.Contains("segments 3.0 s", summary);
+        Assert.Contains("slowest page 5.0 s", summary);
+        Assert.Null(times.Summary());
+    }
 }
