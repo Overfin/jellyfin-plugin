@@ -114,7 +114,7 @@ public class OverfinController : ControllerBase
             return NotFound();
         }
 
-        return _segments.Page(after?.ToLowerInvariant(), limit);
+        return _segments.Page(after?.ToLowerInvariant(), limit, m => _log.LogInformation("{Times}", m));
     }
 
     /// <summary>

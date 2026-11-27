@@ -376,7 +376,7 @@ internal sealed class PageTimes
 /// to its last: inside the plugin by step, and outside it (the caller's
 /// time between pages, the network).
 /// </summary>
-internal sealed class ReadingTimes
+internal sealed class ReadingTimes(string what = "Index", string describe = "facts and streams")
 {
     private readonly object _lock = new();
     private Stopwatch? _wall;
@@ -423,8 +423,8 @@ internal sealed class ReadingTimes
             var wall = _wall.Elapsed;
             _wall = null;
             static string S(TimeSpan d) => d.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
-            return $"Index read: {_items} items in {_count} pages, {S(wall)} from first page to last: in the plugin {S(_pages)} " +
-                $"(order {S(_sum.Order)}, item lookups {S(_sum.Lookup)}, facts and streams {S(_sum.Describe)}; " +
+            return $"{what} read: {_items} items in {_count} pages, {S(wall)} from first page to last: in the plugin {S(_pages)} " +
+                $"(order {S(_sum.Order)}, item lookups {S(_sum.Lookup)}, {describe} {S(_sum.Describe)}; " +
                 $"slowest page {S(_slowest)}), between pages {S(wall - _pages)}";
         }
     }

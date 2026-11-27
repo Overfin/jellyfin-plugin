@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -63,25 +64,48 @@ public sealed class SegmentReader(ILibraryManager library, IMediaSourceManager s
     /// read they slowed most (one or more of Jellyfin's lookups per
     /// version); the order is built at a reading's first page and reused.
     /// </summary>
-    public SegmentsPage Page(string? after, int limit)
+    public SegmentsPage Page(string? after, int limit, Action<string>? log = null)
     {
+        var page = Stopwatch.StartNew();
+        if (after is null)
+        {
+            _times.Start();
+        }
+
         var order = after is null ? _orders.Build(Order) : _orders.Get(Order);
+        var t = new PageTimes { Order = page.Elapsed };
         var items = new List<ItemSegments>();
         for (var i = order.Start(after); i < order.Count; i++)
         {
             if (items.Count == limit)
             {
+                _times.Add(t, items.Count, page.Elapsed);
                 return new SegmentsPage(items, items[^1].Id);
             }
 
-            if (library.GetItemById(Guid.ParseExact(order[i].Id, "N")) is { } item && Of(item) is { } list)
+            var w = Stopwatch.StartNew();
+            var item = library.GetItemById(Guid.ParseExact(order[i].Id, "N"));
+            t.Lookup += w.Elapsed;
+            w.Restart();
+            if (item is not null && Of(item) is { } list)
             {
                 items.Add(new ItemSegments(order[i].Id, list));
             }
+
+            t.Describe += w.Elapsed;
+        }
+
+        _times.Add(t, items.Count, page.Elapsed);
+        if (log is not null && _times.Summary() is { } summary)
+        {
+            log(summary);
         }
 
         return new SegmentsPage(items, null);
     }
+
+    // Where a whole reading of segments' time goes, logged at its last page.
+    private readonly ReadingTimes _times = new("Segments", "segments");
 
     private readonly OrderCache _orders = new(TimeSpan.FromMinutes(10), () => DateTime.UtcNow);
 
@@ -153,6 +177,10 @@ public sealed class SegmentWatch(ILibraryManager library, SegmentReader reader, 
 
     private void Read(CancellationToken ct, bool note)
     {
+        // When it starts and how long it takes: it reads what Overfin's
+        // own reading of segments reads, at times the same minutes.
+        var took = Stopwatch.StartNew();
+        log.LogInformation("Overfin: reading every film's and episode's media segments, to tell when they change");
         var ids = library.GetItemIds(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode], Recursive = true });
         var changed = 0;
         foreach (var id in ids)
@@ -173,10 +201,8 @@ public sealed class SegmentWatch(ILibraryManager library, SegmentReader reader, 
             }
         }
 
-        if (changed > 0)
-        {
-            log.LogInformation("Overfin: media segments changed for {Count} items", changed);
-        }
+        log.LogInformation("Overfin: media segments of {Count} items read in {Seconds:0.0} s, changed for {Changed}",
+            ids.Count, took.Elapsed.TotalSeconds, changed);
     }
 }
 
