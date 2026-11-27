@@ -89,7 +89,7 @@ public class OverfinController : ControllerBase
                 }
             }
 
-            return new IndexPage(IndexItems.ByIds(_library, list, _segments.Of), null);
+            return new IndexPage(IndexItems.ByIds(_library, list, x => _segments.Of(x)), null);
         }
 
         if (limit < 1 || limit > MaxPage || (after is not null && !Guid.TryParseExact(after, "N", out _)))

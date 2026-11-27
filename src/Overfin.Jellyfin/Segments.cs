@@ -24,7 +24,7 @@ public sealed record IndexSegment(string SourceId, string Type, long StartTicks,
 /// whose segments changed when a task that makes them ends (Jellyfin's
 /// segment scan, Intro Skipper's).
 /// </summary>
-public sealed class SegmentReader(ILibraryManager library, IMediaSourceManager sources, IMediaSegmentManager segments)
+public sealed class SegmentReader(ILibraryManager library, IMediaSegmentManager segments)
 {
     /// <summary>The most segments a version keeps.</summary>
     public const int MaxPerVersion = 64;
@@ -35,8 +35,12 @@ public sealed class SegmentReader(ILibraryManager library, IMediaSourceManager s
     /// </summary>
     internal ConcurrentDictionary<Guid, string> Known { get; } = new();
 
-    /// <summary>An item's segments, by version; null for an item of another kind.</summary>
-    public List<IndexSegment>? Of(BaseItem item)
+    /// <summary>
+    /// An item's segments, by version; null for an item of another kind.
+    /// withAlternates, when given, holds the items (of a page) that have
+    /// alternate versions: the others are their only version.
+    /// </summary>
+    public List<IndexSegment>? Of(BaseItem item, IReadOnlySet<Guid>? withAlternates = null)
     {
         if (item is not (MediaBrowser.Controller.Entities.Movies.Movie or MediaBrowser.Controller.Entities.TV.Episode))
         {
@@ -44,23 +48,53 @@ public sealed class SegmentReader(ILibraryManager library, IMediaSourceManager s
         }
 
         var list = new List<IndexSegment>();
-        foreach (var source in sources.GetStaticMediaSources(item, false))
+        foreach (var owner in withAlternates is null || withAlternates.Contains(item.Id) ? Versions(item) : [item])
         {
-            // An alternate version is an item of its own, with its own segments.
-            var owner = item;
-            if (Guid.TryParseExact(source.Id, "N", out var id) && id != item.Id && library.GetItemById(id) is { } alternate)
-            {
-                owner = alternate;
-            }
-
+            var source = owner.Id.ToString("N");
             var found = segments.GetSegmentsAsync(owner, null, library.GetLibraryOptions(owner)).GetAwaiter().GetResult();
             foreach (var s in found.Take(MaxPerVersion))
             {
-                list.Add(new IndexSegment(source.Id, s.Type.ToString(), s.StartTicks, s.EndTicks));
+                list.Add(new IndexSegment(source, s.Type.ToString(), s.StartTicks, s.EndTicks));
             }
         }
 
         return list;
+    }
+
+    /// <summary>Those of ids that have alternate versions, in one call.</summary>
+    internal IReadOnlySet<Guid> WithAlternates(IReadOnlyList<Guid> ids) =>
+        ids.Count == 0 ? new HashSet<Guid>() : library.GetItemIdsWithAlternateVersions(ids);
+
+    /// <summary>
+    /// An item's versions, each an item of its own with its own segments,
+    /// whose IDs are its media sources' IDs: the item, then its linked and
+    /// local alternate versions. From the item's own lists, not its media
+    /// sources, whose descriptions (every track) took 97% of the time.
+    /// </summary>
+    internal IEnumerable<BaseItem> Versions(BaseItem item)
+    {
+        var seen = new HashSet<Guid> { item.Id };
+        yield return item;
+        if (item is not Video video)
+        {
+            yield break;
+        }
+
+        foreach (var linked in library.GetLinkedAlternateVersions(video))
+        {
+            if (seen.Add(linked.Id))
+            {
+                yield return linked;
+            }
+        }
+
+        foreach (var id in library.GetLocalAlternateVersionIds(video))
+        {
+            if (seen.Add(id) && library.GetItemById(id) is { } local)
+            {
+                yield return local;
+            }
+        }
     }
 
     /// <summary>
@@ -81,7 +115,11 @@ public sealed class SegmentReader(ILibraryManager library, IMediaSourceManager s
         var order = after is null ? _orders.Build(Order) : _orders.Get(Order);
         var t = new PageTimes { Order = page.Elapsed };
         var items = new List<ItemSegments>();
-        for (var i = order.Start(after); i < order.Count; i++)
+        var start = order.Start(after);
+        // Which of the page's items have alternate versions, in one call:
+        // asking each item for its versions took most of the time left.
+        var withAlternates = WithAlternates(Enumerable.Range(start, Math.Min(limit, order.Count - start)).Select(i => Guid.ParseExact(order[i].Id, "N")).ToList());
+        for (var i = start; i < order.Count; i++)
         {
             if (items.Count == limit)
             {
@@ -93,7 +131,7 @@ public sealed class SegmentReader(ILibraryManager library, IMediaSourceManager s
             var item = library.GetItemById(Guid.ParseExact(order[i].Id, "N"));
             t.Lookup += w.Elapsed;
             w.Restart();
-            if (item is not null && Of(item) is { } list)
+            if (item is not null && Of(item, withAlternates) is { } list)
             {
                 items.Add(new ItemSegments(order[i].Id, list));
                 Known[item.Id] = SegmentRules.Digest(list);
@@ -186,21 +224,25 @@ public sealed class SegmentWatch(ILibraryManager library, SegmentReader reader, 
         log.LogInformation("Overfin: a task made media segments: reading every film's and episode's, to tell which changed");
         var ids = library.GetItemIds(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode], Recursive = true });
         var changed = 0;
-        foreach (var id in ids)
+        foreach (var chunk in ids.Chunk(500))
         {
-            ct.ThrowIfCancellationRequested();
-            if (library.GetItemById(id) is not { } item || reader.Of(item) is not { } list)
+            var withAlternates = reader.WithAlternates(chunk);
+            foreach (var id in chunk)
             {
-                continue;
-            }
+                ct.ThrowIfCancellationRequested();
+                if (library.GetItemById(id) is not { } item || reader.Of(item, withAlternates) is not { } list)
+                {
+                    continue;
+                }
 
-            var digest = SegmentRules.Digest(list);
-            var had = reader.Known.TryGetValue(id, out var before);
-            reader.Known[id] = digest;
-            if (had ? before != digest : list.Count > 0)
-            {
-                feed.Note(id, false);
-                changed++;
+                var digest = SegmentRules.Digest(list);
+                var had = reader.Known.TryGetValue(id, out var before);
+                reader.Known[id] = digest;
+                if (had ? before != digest : list.Count > 0)
+                {
+                    feed.Note(id, false);
+                    changed++;
+                }
             }
         }
 
