@@ -33,7 +33,8 @@ What it does:
   (added, changed, removed), numbered, kept in memory: a new generation at
   each start, when Overfin reads the library again. Items whose media
   segments changed are in it too, once a task that makes them ends
-  (Jellyfin's segment scan, Intro Skipper's).
+  (Jellyfin's segment scan, Intro Skipper's), against what Overfin's
+  last reading of segments found.
 - `GET /Overfin/Encoders`: what this Jellyfin encodes now (codecs, on a GPU
   or not, tone mapping or not).
 - `POST /Overfin/Deliveries`: a remux or a transcode made by Jellyfin's own

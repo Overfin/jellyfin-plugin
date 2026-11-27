@@ -29,6 +29,12 @@ public sealed class SegmentReader(ILibraryManager library, IMediaSourceManager s
     /// <summary>The most segments a version keeps.</summary>
     public const int MaxPerVersion = 64;
 
+    /// <summary>
+    /// The digest of each film's and episode's segments as last read in
+    /// pages (Page) or by the watch: what the watch tells changes from.
+    /// </summary>
+    internal ConcurrentDictionary<Guid, string> Known { get; } = new();
+
     /// <summary>An item's segments, by version; null for an item of another kind.</summary>
     public List<IndexSegment>? Of(BaseItem item)
     {
@@ -90,6 +96,7 @@ public sealed class SegmentReader(ILibraryManager library, IMediaSourceManager s
             if (item is not null && Of(item) is { } list)
             {
                 items.Add(new ItemSegments(order[i].Id, list));
+                Known[item.Id] = SegmentRules.Digest(list);
             }
 
             t.Describe += w.Elapsed;
@@ -127,13 +134,14 @@ public sealed record SegmentsPage(List<ItemSegments> Items, string? Next);
 /// <summary>
 /// Notes items whose segments changed, once the tasks that make them end:
 /// every film and episode is read again (in the background), and those
-/// whose segments differ from the last read go into the change feed. The
-/// first read, at start, only learns them (Overfin reads everything again
-/// after Jellyfin starts anyway).
+/// whose segments differ from the last read go into the change feed. It
+/// doesn't read them at start: it learns them from Overfin's own reading
+/// of segments in pages, which follows its full read after Jellyfin starts
+/// (both read the same items; reading them twice took about 300 s more).
+/// An item not learned yet is noted when it has segments.
 /// </summary>
 public sealed class SegmentWatch(ILibraryManager library, SegmentReader reader, ChangeFeed feed, ITaskManager tasks, ILogger<SegmentWatch> log) : BackgroundService
 {
-    private readonly ConcurrentDictionary<Guid, string> _known = new();
     private readonly SemaphoreSlim _wake = new(0, 1);
 
     /// <inheritdoc />
@@ -142,13 +150,10 @@ public sealed class SegmentWatch(ILibraryManager library, SegmentReader reader, 
         tasks.TaskCompleted += Completed;
         try
         {
-            // The first read, a while after Jellyfin starts.
-            await Task.Delay(TimeSpan.FromMinutes(2), stoppingToken).ConfigureAwait(false);
-            Read(stoppingToken, note: false);
             while (!stoppingToken.IsCancellationRequested)
             {
                 await _wake.WaitAsync(stoppingToken).ConfigureAwait(false);
-                Read(stoppingToken, note: true);
+                Read(stoppingToken);
             }
         }
         catch (OperationCanceledException)
@@ -175,12 +180,10 @@ public sealed class SegmentWatch(ILibraryManager library, SegmentReader reader, 
         }
     }
 
-    private void Read(CancellationToken ct, bool note)
+    private void Read(CancellationToken ct)
     {
-        // When it starts and how long it takes: it reads what Overfin's
-        // own reading of segments reads, at times the same minutes.
         var took = Stopwatch.StartNew();
-        log.LogInformation("Overfin: reading every film's and episode's media segments, to tell when they change");
+        log.LogInformation("Overfin: a task made media segments: reading every film's and episode's, to tell which changed");
         var ids = library.GetItemIds(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode], Recursive = true });
         var changed = 0;
         foreach (var id in ids)
@@ -192,9 +195,9 @@ public sealed class SegmentWatch(ILibraryManager library, SegmentReader reader, 
             }
 
             var digest = SegmentRules.Digest(list);
-            var had = _known.TryGetValue(id, out var before);
-            _known[id] = digest;
-            if (note && (had ? before != digest : list.Count > 0))
+            var had = reader.Known.TryGetValue(id, out var before);
+            reader.Known[id] = digest;
+            if (had ? before != digest : list.Count > 0)
             {
                 feed.Note(id, false);
                 changed++;
