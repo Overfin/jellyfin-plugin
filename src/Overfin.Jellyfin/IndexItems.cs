@@ -71,6 +71,35 @@ internal static class IndexItems
     /// </summary>
     public static IndexPage Page(ILibraryManager library, string? after, int limit, Func<BaseItem, List<IndexSegment>?>? segments = null)
     {
+        // A reading starts with no `after`: the order is built then, once,
+        // and its later pages reuse it, so a page costs its own items only.
+        var order = after is null ? Orders.Build(() => Order(library)) : Orders.Get(() => Order(library));
+        var items = new List<IndexItem>();
+        string? last = null;
+        for (var i = order.Start(after); i < order.Count; i++)
+        {
+            if (items.Count == limit)
+            {
+                return new IndexPage(items, last);
+            }
+
+            var (id, folder) = order[i];
+            last = id;
+            if (library.GetItemById(Guid.ParseExact(id, "N")) is { } item && Of(item, folder, segments) is { } it)
+            {
+                items.Add(it);
+            }
+        }
+
+        return new IndexPage(items, null);
+    }
+
+    // The order of a reading, kept between its pages.
+    private static readonly OrderCache Orders = new(TimeSpan.FromMinutes(10), () => DateTime.UtcNow);
+
+    // Every film, series, season and episode of every library, by ID.
+    private static IdOrder Order(ILibraryManager library)
+    {
         var all = new SortedDictionary<string, Guid>(StringComparer.Ordinal);
         foreach (var folder in Libraries(library))
         {
@@ -83,28 +112,7 @@ internal static class IndexItems
             }
         }
 
-        var items = new List<IndexItem>();
-        string? last = null;
-        foreach (var (id, folder) in all)
-        {
-            if (after is not null && string.CompareOrdinal(id, after) <= 0)
-            {
-                continue;
-            }
-
-            if (items.Count == limit)
-            {
-                return new IndexPage(items, last);
-            }
-
-            last = id;
-            if (library.GetItemById(Guid.ParseExact(id, "N")) is { } item && Of(item, folder, segments) is { } it)
-            {
-                items.Add(it);
-            }
-        }
-
-        return new IndexPage(items, null);
+        return new IdOrder(all.Select(kv => (kv.Key, kv.Value)).ToArray());
     }
 
     /// <summary>
@@ -240,5 +248,88 @@ internal static class IndexItems
 
         var i = p.LastIndexOfAny(['/', '\\']);
         return i > 0 ? p[..i] : null;
+    }
+}
+
+/// <summary>
+/// The library's item IDs in ordinal order, each with the library it's
+/// listed in: a reading's pages go through it.
+/// </summary>
+internal sealed class IdOrder
+{
+    private readonly (string Id, Guid Folder)[] _ids;
+
+    public IdOrder((string Id, Guid Folder)[] ids) => _ids = ids;
+
+    public int Count => _ids.Length;
+
+    public (string Id, Guid Folder) this[int i] => _ids[i];
+
+    /// <summary>Where the page after `after` starts: the first ID above it.</summary>
+    public int Start(string? after)
+    {
+        if (after is null)
+        {
+            return 0;
+        }
+
+        int lo = 0, hi = _ids.Length;
+        while (lo < hi)
+        {
+            var mid = (lo + hi) / 2;
+            if (string.CompareOrdinal(_ids[mid].Id, after) <= 0)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return lo;
+    }
+}
+
+/// <summary>
+/// One order kept for a while: built at a reading's first page, reused by
+/// the next ones, built again once older than its lifetime. Items added
+/// meanwhile come with the change feed, which a reading is followed by;
+/// items gone are skipped when they're looked up.
+/// </summary>
+internal sealed class OrderCache
+{
+    private readonly TimeSpan _life;
+    private readonly Func<DateTime> _now;
+    private readonly object _lock = new();
+    private IdOrder? _order;
+    private DateTime _built;
+
+    public OrderCache(TimeSpan life, Func<DateTime> now) => (_life, _now) = (life, now);
+
+    /// <summary>A new order, kept.</summary>
+    public IdOrder Build(Func<IdOrder> make)
+    {
+        var order = make();
+        lock (_lock)
+        {
+            (_order, _built) = (order, _now());
+        }
+
+        return order;
+    }
+
+    /// <summary>The kept order while it's young enough, else a new one.</summary>
+    public IdOrder Get(Func<IdOrder> make)
+    {
+        lock (_lock)
+        {
+            if (_order is not null && _now() - _built < _life)
+            {
+                return _order;
+            }
+        }
+
+        return Build(make);
     }
 }
