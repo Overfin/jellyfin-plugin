@@ -70,7 +70,7 @@ internal static class IndexItems
     /// `after` (an ID, or none for the start), at most `limit`. Ordered by
     /// ID, so items added or removed meanwhile never shift the pages.
     /// </summary>
-    public static IndexPage Page(ILibraryManager library, string? after, int limit, Func<BaseItem, List<IndexSegment>?>? segments = null, Action<string>? log = null)
+    public static IndexPage Page(ILibraryManager library, string? after, int limit, Action<string>? log = null)
     {
         var page = Stopwatch.StartNew();
         if (after is null)
@@ -82,13 +82,6 @@ internal static class IndexItems
         // and its later pages reuse it, so a page costs its own items only.
         var order = after is null ? Orders.Build(() => Order(library)) : Orders.Get(() => Order(library));
         var t = new PageTimes { Order = page.Elapsed };
-        var timedSegments = segments is null ? null : (Func<BaseItem, List<IndexSegment>?>)(x =>
-        {
-            var sw = Stopwatch.StartNew();
-            var found = segments(x);
-            t.Segments += sw.Elapsed;
-            return found;
-        });
         var items = new List<IndexItem>();
         string? last = null;
         for (var i = order.Start(after); i < order.Count; i++)
@@ -110,9 +103,8 @@ internal static class IndexItems
             }
 
             w.Restart();
-            var before = t.Segments;
-            var it = Of(item, folder, timedSegments);
-            t.Describe += w.Elapsed - (t.Segments - before);
+            var it = Of(item, folder);
+            t.Describe += w.Elapsed;
             if (it is not null)
             {
                 items.Add(it);
@@ -377,7 +369,6 @@ internal sealed class PageTimes
     public TimeSpan Order;
     public TimeSpan Lookup;
     public TimeSpan Describe;
-    public TimeSpan Segments;
 }
 
 /// <summary>
@@ -400,7 +391,7 @@ internal sealed class ReadingTimes
         lock (_lock)
         {
             _wall = Stopwatch.StartNew();
-            (_sum.Order, _sum.Lookup, _sum.Describe, _sum.Segments) = (default, default, default, default);
+            (_sum.Order, _sum.Lookup, _sum.Describe) = (default, default, default);
             (_pages, _slowest, _count, _items) = (default, default, 0, 0);
         }
     }
@@ -412,7 +403,6 @@ internal sealed class ReadingTimes
             _sum.Order += t.Order;
             _sum.Lookup += t.Lookup;
             _sum.Describe += t.Describe;
-            _sum.Segments += t.Segments;
             _pages += page;
             _slowest = page > _slowest ? page : _slowest;
             _count++;
@@ -434,7 +424,7 @@ internal sealed class ReadingTimes
             _wall = null;
             static string S(TimeSpan d) => d.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s";
             return $"Index read: {_items} items in {_count} pages, {S(wall)} from first page to last: in the plugin {S(_pages)} " +
-                $"(order {S(_sum.Order)}, item lookups {S(_sum.Lookup)}, facts and streams {S(_sum.Describe)}, segments {S(_sum.Segments)}; " +
+                $"(order {S(_sum.Order)}, item lookups {S(_sum.Lookup)}, facts and streams {S(_sum.Describe)}; " +
                 $"slowest page {S(_slowest)}), between pages {S(wall - _pages)}";
         }
     }

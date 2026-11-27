@@ -24,8 +24,11 @@ What it does:
   series, seasons and episodes as Overfin's index keeps them, by ID, so
   pages never shift. Never a path: a film's file and folder names, a
   series' folder name.
-  Films and episodes come with their media segments (skip markers), by
-  version.
+  Films and episodes read by `ids` come with their media segments (skip
+  markers), by version; pages by `after` leave them out.
+- `GET /Overfin/Segments?after=&limit=`: every film's and episode's media
+  segments, by version, by ID, those with none included. Apart from the
+  index's pages because they cost the most to read.
 - `GET /Overfin/Changes?generation=&since=`: Jellyfin's own library events
   (added, changed, removed), numbered, kept in memory: a new generation at
   each start, when Overfin reads the library again. Items whose media

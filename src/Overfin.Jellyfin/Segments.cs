@@ -18,8 +18,8 @@ namespace Overfin.Jellyfin;
 public sealed record IndexSegment(string SourceId, string Type, long StartTicks, long EndTicks);
 
 /// <summary>
-/// Reads films' and episodes' media segments, by version, for the index
-/// (in bulk, with the items), and notes in the change feed the items
+/// Reads films' and episodes' media segments, by version, for Overfin
+/// (in pages of their own, and with the items it reads by ID), and notes in the change feed the items
 /// whose segments changed when a task that makes them ends (Jellyfin's
 /// segment scan, Intro Skipper's).
 /// </summary>
@@ -56,7 +56,49 @@ public sealed class SegmentReader(ILibraryManager library, IMediaSourceManager s
         return list;
     }
 
+    /// <summary>
+    /// Every film's and episode's segments, by ID, after `after` (an ID, or
+    /// none for the start), at most `limit` items: those with none too, so
+    /// a reader can drop what it kept. Apart from the index, whose full
+    /// read they slowed most (one or more of Jellyfin's lookups per
+    /// version); the order is built at a reading's first page and reused.
+    /// </summary>
+    public SegmentsPage Page(string? after, int limit)
+    {
+        var order = after is null ? _orders.Build(Order) : _orders.Get(Order);
+        var items = new List<ItemSegments>();
+        for (var i = order.Start(after); i < order.Count; i++)
+        {
+            if (items.Count == limit)
+            {
+                return new SegmentsPage(items, items[^1].Id);
+            }
+
+            if (library.GetItemById(Guid.ParseExact(order[i].Id, "N")) is { } item && Of(item) is { } list)
+            {
+                items.Add(new ItemSegments(order[i].Id, list));
+            }
+        }
+
+        return new SegmentsPage(items, null);
+    }
+
+    private readonly OrderCache _orders = new(TimeSpan.FromMinutes(10), () => DateTime.UtcNow);
+
+    // Every film and episode, by ID.
+    private IdOrder Order() =>
+        new(library.GetItemIds(new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode], Recursive = true })
+            .Select(id => id.ToString("N"))
+            .Order(StringComparer.Ordinal)
+            .Select(id => (id, Guid.Empty))
+            .ToArray());
 }
+
+/// <summary>A film's or an episode's segments, by version.</summary>
+public sealed record ItemSegments(string Id, List<IndexSegment> Segments);
+
+/// <summary>A page of segments, and the ID the next one starts after.</summary>
+public sealed record SegmentsPage(List<ItemSegments> Items, string? Next);
 
 /// <summary>
 /// Notes items whose segments changed, once the tasks that make them end:
