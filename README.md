@@ -23,7 +23,7 @@ What it does:
 - `GET /Overfin/Items?after=&limit=` (or `?ids=`): the library's films,
   series, seasons and episodes as Overfin's index keeps them, by ID, so
   pages never shift. Never a path: a film's file and folder names, a
-  series' folder name.
+  series' folder name, an episode's file name.
   Films and episodes read by `ids` come with their media segments (skip
   markers), by version; pages by `after` leave them out.
 - `GET /Overfin/Segments?after=&limit=`: every film's and episode's media

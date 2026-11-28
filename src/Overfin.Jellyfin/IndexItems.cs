@@ -209,6 +209,13 @@ internal static class IndexItems
         {
             folderName = NameOf(item.Path);
         }
+        else if (item is Episode)
+        {
+            // An episode's file name, for telling which episode it is when
+            // numbers differ between orders (a special numbered otherwise
+            // on TMDB than in the file).
+            fileName = NameOf(item.Path);
+        }
 
         List<IndexStream>? streams = null;
         if (item is Movie or Episode)
