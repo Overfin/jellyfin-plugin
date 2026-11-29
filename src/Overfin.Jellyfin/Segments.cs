@@ -191,7 +191,17 @@ public sealed class SegmentWatch(ILibraryManager library, SegmentReader reader, 
             while (!stoppingToken.IsCancellationRequested)
             {
                 await _wake.WaitAsync(stoppingToken).ConfigureAwait(false);
-                Read(stoppingToken);
+                // A failed read (the database, an item) is logged and the
+                // next task's end reads again: nothing escapes a background
+                // task, which could stop Jellyfin.
+                try
+                {
+                    Read(stoppingToken);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    log.LogError(e, "Overfin: reading the media segments again failed");
+                }
             }
         }
         catch (OperationCanceledException)

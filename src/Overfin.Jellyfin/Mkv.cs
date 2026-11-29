@@ -40,34 +40,66 @@ internal static class Mkv
     private const int MaxFrame = 16 << 20; // one subtitle block, uncompressed
     private const long MaxRead = 4L << 30; // bytes walked for one stretch, at most
 
+    /// <summary>The bytes each kept block counts for beyond its data.</summary>
+    private const int BlockOverhead = 64;
+
     /// <summary>
     /// The blocks of the file's subtitle track `fileIndex` (its place among
     /// the file's tracks) starting in [from, to) seconds, with its codec; null
-    /// when the file isn't one this reads.
+    /// when the file isn't one this reads, or when the blocks kept would
+    /// weigh more than maxKept bytes (their data, and a little for each).
     /// </summary>
-    public static (string Codec, List<MkvBlock> Blocks)? Read(string path, int fileIndex, double from, double to, CancellationToken cancel)
+    public static (string Codec, List<MkvBlock> Blocks)? Read(string path, int fileIndex, double from, double to, long maxKept, CancellationToken cancel)
     {
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 << 10);
-        return ReadFrom(file, fileIndex, from, to, cancel);
+        return ReadFrom(file, fileIndex, from, to, maxKept, cancel);
     }
 
     /// <summary>Read, from a stream; a damaged one gives null.</summary>
-    internal static (string Codec, List<MkvBlock> Blocks)? ReadFrom(Stream file, int fileIndex, double from, double to, CancellationToken cancel)
+    internal static (string Codec, List<MkvBlock> Blocks)? ReadFrom(Stream file, int fileIndex, double from, double to, long maxKept, CancellationToken cancel)
     {
         try
         {
-            return Walk(file, fileIndex, from, to, cancel);
+            return Walk(file, fileIndex, from, to, new Kept(maxKept, cancel));
         }
         // A position the file can't have (past its end, or overflowing once
         // added to the segment's start) is damage too: ffmpeg reads it then.
+        // So is a stretch heavier than its limit (TooMuch).
         catch (Exception e) when (e is InvalidDataException or EndOfStreamException or ArgumentOutOfRangeException or OverflowException)
         {
             return null;
         }
     }
 
-    private static (string Codec, List<MkvBlock> Blocks)? Walk(Stream file, int fileIndex, double from, double to, CancellationToken cancel)
+    /// <summary>
+    /// What one stretch has kept so far, against its limit, checked as each
+    /// block is read; and the cancel, checked at each element walked.
+    /// </summary>
+    private sealed class Kept(long max, CancellationToken cancel)
     {
+        private long _bytes;
+
+        public CancellationToken Cancel => cancel;
+
+        // Room says whether n more bytes may be kept; Add counts them.
+        public bool Room(long n) => n <= max - _bytes - BlockOverhead;
+
+        public void Add(long n)
+        {
+            _bytes += n + BlockOverhead;
+            if (_bytes > max)
+            {
+                throw TooMuch();
+            }
+        }
+    }
+
+    // A stretch heavier than its limit: given up, as damage is.
+    private static InvalidDataException TooMuch() => new("stretch too large");
+
+    private static (string Codec, List<MkvBlock> Blocks)? Walk(Stream file, int fileIndex, double from, double to, Kept kept)
+    {
+        var cancel = kept.Cancel;
         var r = new Reader(file);
         // The EBML header, then the segment, whose positions count from its data.
         var head = r.Header();
@@ -103,7 +135,7 @@ internal static class Mkv
         // after the other: followed, four at most, none twice.
         var where = new Dictionary<uint, long>();
         var seen = new HashSet<long> { segmentStart };
-        var next = Seeks(r.Bytes(seekHead.Size.Value), segmentStart, where);
+        var next = Seeks(r.Bytes(seekHead.Size.Value, MaxHeader), segmentStart, where);
         for (var n = 0; n < 4 && !where.ContainsKey(CuesId) && next is { } at && seen.Add(at); n++)
         {
             next = Seeks(r.ElementAt(at, SeekHeadId, MaxHeader), segmentStart, where);
@@ -246,6 +278,13 @@ internal static class Mkv
                 return null; // a cluster of unknown size: streamed files, not read here
             }
 
+            // An element (a cluster above all) can't be larger than what's
+            // left of the file: one that says so is damaged, or hostile.
+            if (el.Size.Value > file.Length - file.Position)
+            {
+                return null;
+            }
+
             var end = file.Position + el.Size.Value;
             if (el.Id != ClusterId)
             {
@@ -256,8 +295,16 @@ internal static class Mkv
             double clusterTime = -1;
             while (file.Position < end)
             {
+                // Within a cluster too: one huge cluster of tiny elements
+                // must neither outlast the time limit nor MaxRead.
+                cancel.ThrowIfCancellationRequested();
+                if (walked + (file.Position - at) > MaxRead)
+                {
+                    return null;
+                }
+
                 var child = r.Header();
-                if (child.Size is null || file.Position + child.Size.Value > end)
+                if (child.Size is null || child.Size.Value > end - file.Position)
                 {
                     return null;
                 }
@@ -266,7 +313,7 @@ internal static class Mkv
                 switch (child.Id)
                 {
                     case TimestampId:
-                        clusterTime = UInt(r.Bytes(child.Size.Value));
+                        clusterTime = UInt(r.Bytes(child.Size.Value, 8));
                         if (clusterTime > toTicks)
                         {
                             return (codec, blocks);
@@ -279,7 +326,7 @@ internal static class Mkv
                             return null;
                         }
 
-                        ReadBlock(r, child.Size.Value, number, clusterTime, null, scale, fromTicks, toTicks, stored, blocks);
+                        ReadBlock(r, child.Size.Value, number, clusterTime, null, scale, fromTicks, toTicks, stored, blocks, kept);
                         break;
                     case BlockGroupId:
                         if (clusterTime < 0)
@@ -287,7 +334,7 @@ internal static class Mkv
                             return null;
                         }
 
-                        ReadGroup(r, childEnd, number, clusterTime, scale, fromTicks, toTicks, stored, blocks);
+                        ReadGroup(r, childEnd, number, clusterTime, scale, fromTicks, toTicks, stored, blocks, kept);
                         break;
                 }
 
@@ -412,14 +459,15 @@ internal static class Mkv
     // ReadGroup reads a BlockGroup: its Block, when it's the track's, and
     // its BlockDuration. Another track's group is left at its block's first
     // bytes.
-    private static void ReadGroup(Reader r, long end, ulong number, double clusterTime, ulong scale, double fromTicks, double toTicks, Stored stored, List<MkvBlock> blocks)
+    private static void ReadGroup(Reader r, long end, ulong number, double clusterTime, ulong scale, double fromTicks, double toTicks, Stored stored, List<MkvBlock> blocks, Kept kept)
     {
         (long At, long Size)? block = null;
         ulong? duration = null;
         while (r.Position < end)
         {
+            kept.Cancel.ThrowIfCancellationRequested();
             var h = r.Header();
-            if (h.Size is null || r.Position + h.Size.Value > end)
+            if (h.Size is null || h.Size.Value > end - r.Position)
             {
                 throw new InvalidDataException("element larger than what holds it");
             }
@@ -437,7 +485,7 @@ internal static class Mkv
             }
             else if (h.Id == BlockDurationId)
             {
-                duration = UInt(r.Bytes(h.Size.Value));
+                duration = UInt(r.Bytes(h.Size.Value, 8));
             }
 
             r.Seek(next);
@@ -446,13 +494,13 @@ internal static class Mkv
         if (block is { } b)
         {
             r.Seek(b.At);
-            ReadBlock(r, b.Size, number, clusterTime, duration, scale, fromTicks, toTicks, stored, blocks);
+            ReadBlock(r, b.Size, number, clusterTime, duration, scale, fromTicks, toTicks, stored, blocks, kept);
         }
     }
 
     // ReadBlock reads a block's header and, when it's the track's and starts
     // in the stretch, its frame; others are skipped unread.
-    private static void ReadBlock(Reader r, long size, ulong number, double clusterTime, ulong? duration, ulong scale, double fromTicks, double toTicks, Stored stored, List<MkvBlock> blocks)
+    private static void ReadBlock(Reader r, long size, ulong number, double clusterTime, ulong? duration, ulong scale, double fromTicks, double toTicks, Stored stored, List<MkvBlock> blocks, Kept kept)
     {
         var before = r.Position;
         var track = r.Vint(out _);
@@ -475,7 +523,16 @@ internal static class Mkv
             return;
         }
 
-        var frame = Frame(r.Bytes(size - headerLength), stored);
+        // The stretch's limit, before the block is read (as stored) and
+        // once it's whole (inflated, its stripped header back).
+        var length = size - headerLength;
+        if (!kept.Room(length))
+        {
+            throw TooMuch();
+        }
+
+        var frame = Frame(r.Bytes(length, MaxBlock), stored);
+        kept.Add(frame.Length);
         blocks.Add(new MkvBlock(time * scale / 1e9, duration is null ? null : duration.Value * (double)scale / 1e9, frame));
     }
 
@@ -527,7 +584,7 @@ internal static class Mkv
                 throw new InvalidDataException("element larger than what holds it");
             }
 
-            yield return new Element(h.Id, r.Bytes(h.Size.Value));
+            yield return new Element(h.Id, r.Bytes(h.Size.Value, data.Length));
         }
     }
 
@@ -617,9 +674,12 @@ internal static class Mkv
             return (id, (long)size);
         }
 
-        public byte[] Bytes(long n)
+        // Bytes reads n bytes, at most max, and never more than the
+        // stream still holds: nothing is allocated for a size the file
+        // only claims.
+        public byte[] Bytes(long n, long max)
         {
-            if (n < 0 || n > int.MaxValue)
+            if (n < 0 || n > max || n > int.MaxValue || n > s.Length - s.Position)
             {
                 throw new InvalidDataException("element too large");
             }
@@ -644,7 +704,7 @@ internal static class Mkv
                 throw new InvalidDataException("not the element the SeekHead names");
             }
 
-            return Bytes(h.Size.Value);
+            return Bytes(h.Size.Value, limit);
         }
     }
 }

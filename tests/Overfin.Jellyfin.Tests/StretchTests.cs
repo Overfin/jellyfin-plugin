@@ -39,7 +39,7 @@ public class StretchTests
         var args = Stretch.Arguments("/media/a:b.mkv", false, 7, 1790.5, 1920, StretchFormat.Sup);
         Assert.Equal(
             ["-nostdin", "-hide_banner", "-loglevel", "error", "-copyts", "-start_at_zero", "-ss", "1790.5",
-             "-i", "file:/media/a:b.mkv", "-map", "0:7", "-to", "1920", "-c:s", "copy", "-f", "sup", "pipe:1"],
+             "-protocol_whitelist", "file", "-i", "file:/media/a:b.mkv", "-map", "0:7", "-to", "1920", "-c:s", "copy", "-f", "sup", "pipe:1"],
             args);
         // Matroska keeps its own times, as its reader does.
         Assert.DoesNotContain("-start_at_zero", Stretch.Arguments("/media/a.mkv", false, 3, 0, 120, StretchFormat.WebVtt, null, true));

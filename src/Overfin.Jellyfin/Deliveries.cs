@@ -261,15 +261,16 @@ public sealed class Deliveries : BackgroundService
             throw new DeliveryRefusedException("busy");
         }
 
+        // The segment the player starts at: ffmpeg starts there (and, in
+        // fragmented MP4, writes the init segment too), so the player's own
+        // first requests find their files and start nothing else.
+        using var segmentCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task<bool>? warm = null;
         try
         {
-            // The segment the player starts at: ffmpeg starts there (and, in
-            // fragmented MP4, writes the init segment too), so the player's
-            // own first requests find their files and start nothing else.
             var first = (int)Math.Clamp(o.StartTicks / TimeSpan.TicksPerSecond / DeliveryRules.SegmentSeconds, 0, segments.Count - 1);
-            using var segmentCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             segmentCts.CancelAfter(TimeSpan.FromSeconds(90));
-            var warm = Warm(root + segments[first], token, segmentCts.Token);
+            warm = Warm(root + segments[first], token, segmentCts.Token);
 
             // Jellyfin's command line, read as soon as ffmpeg runs: often,
             // since a remux of a short file may be over (and Jellyfin let
@@ -307,6 +308,23 @@ public sealed class Deliveries : BackgroundService
         }
         catch
         {
+            // A refusal: the first segment's request is cancelled and its end
+            // awaited before the delivery stops, so it can't start a
+            // transcode once the jobs are killed, which the watchdog would
+            // never see. Its own failure doesn't hide the refusal's.
+            if (warm is not null)
+            {
+                await segmentCts.CancelAsync().ConfigureAwait(false);
+                try
+                {
+                    await warm.ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    _log.LogDebug(e, "Overfin delivery {Id}: its first segment's request failed", id);
+                }
+            }
+
             await StopAsync(id).ConfigureAwait(false);
             throw;
         }
@@ -382,53 +400,69 @@ public sealed class Deliveries : BackgroundService
                 break;
             }
 
-            // Each ffmpeg Jellyfin starts for a delivery (a seek starts
-            // another) is checked against its order, as the first was.
+            // Each delivery on its own: a failure with one (a job,
+            // Jellyfin's bookkeeping, a file) is logged and the others are
+            // still checked; nothing escapes a background task, which could
+            // stop Jellyfin, and the watchdog never dies silently.
+            var watchdog = ++tick % 40 == 0;
             foreach (var d in _all.Values)
             {
-                foreach (var made in Capture(d))
+                try
                 {
-                    var diff = made.Differences(d.Order, d.Source);
-                    if (diff.Count > 0)
-                    {
-                        _log.LogWarning("Overfin delivery {Id}: Jellyfin restarted it otherwise than ordered ({Differences}): stopped", d.Id, string.Join(',', diff));
-                        await StopAsync(d.Id).ConfigureAwait(false);
-                    }
+                    await Check(d, watchdog).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    _log.LogError(e, "Overfin delivery {Id}: checking it failed", d.Id);
                 }
             }
+        }
+    }
 
-            if (++tick % 40 != 0)
+    // Check compares each ffmpeg Jellyfin started for a delivery since last
+    // looked (a seek starts another) against its order, as the first was;
+    // with watchdog (every 10 seconds), its activity too.
+    private async Task Check(Delivery d, bool watchdog)
+    {
+        foreach (var made in Capture(d))
+        {
+            var diff = made.Differences(d.Order, d.Source);
+            if (diff.Count > 0)
             {
-                continue;
+                _log.LogWarning("Overfin delivery {Id}: Jellyfin restarted it otherwise than ordered ({Differences}): stopped", d.Id, string.Join(',', diff));
+                await StopAsync(d.Id).ConfigureAwait(false);
+                return;
             }
+        }
 
-            // Every 10 seconds: a segment read since counts as activity;
-            // two minutes without it or a ping stop the delivery. A live
-            // one keeps Jellyfin's own kill timer from ending it (a player
-            // paused, its buffer full, reads nothing for a while).
-            foreach (var d in _all.Values)
+        if (!watchdog)
+        {
+            return;
+        }
+
+        // A segment read since counts as activity; two minutes without it
+        // or a ping stop the delivery. A live one keeps Jellyfin's own kill
+        // timer from ending it (a player paused, its buffer full, reads
+        // nothing for a while).
+        var job = _transcodes.GetTranscodingJob(d.Id);
+        if (job is not null)
+        {
+            var pos = job.DownloadPositionTicks ?? -1;
+            if (job.ActiveRequestCount > 0 || pos != d.LastDownloadTicks)
             {
-                var job = _transcodes.GetTranscodingJob(d.Id);
-                if (job is not null)
-                {
-                    var pos = job.DownloadPositionTicks ?? -1;
-                    if (job.ActiveRequestCount > 0 || pos != d.LastDownloadTicks)
-                    {
-                        d.LastDownloadTicks = pos;
-                        d.LastSeen = DateTime.UtcNow;
-                    }
-                }
-
-                if ((DateTime.UtcNow - d.LastSeen).TotalSeconds >= WatchdogSeconds)
-                {
-                    _log.LogInformation("Overfin delivery {Id}: no segment read nor ping for {Seconds} s, stopped", d.Id, WatchdogSeconds);
-                    await StopAsync(d.Id).ConfigureAwait(false);
-                }
-                else if (job is { HasExited: false })
-                {
-                    _transcodes.PingTranscodingJob(d.Id, false);
-                }
+                d.LastDownloadTicks = pos;
+                d.LastSeen = DateTime.UtcNow;
             }
+        }
+
+        if ((DateTime.UtcNow - d.LastSeen).TotalSeconds >= WatchdogSeconds)
+        {
+            _log.LogInformation("Overfin delivery {Id}: no segment read nor ping for {Seconds} s, stopped", d.Id, WatchdogSeconds);
+            await StopAsync(d.Id).ConfigureAwait(false);
+        }
+        else if (job is { HasExited: false })
+        {
+            _transcodes.PingTranscodingJob(d.Id, false);
         }
     }
 

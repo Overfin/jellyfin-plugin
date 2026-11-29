@@ -74,6 +74,9 @@ internal static class Stretch
 
         args.AddRange(
         [
+            // Only the file itself: a "subtitle" that is really a playlist
+            // (#EXTM3U naming http:// segments) would have ffmpeg fetch them.
+            "-protocol_whitelist", "file",
             "-i", "file:" + path,
             "-map", external ? "0:s:0" : "0:" + index.ToString(CultureInfo.InvariantCulture),
             "-to", Seconds(to),

@@ -93,7 +93,7 @@ public class MkvTests
     }
 
     private static (string Codec, List<MkvBlock> Blocks)? Read(byte[] file, double from, double to) =>
-        Mkv.ReadFrom(new MemoryStream(file, false), 1, from, to, CancellationToken.None);
+        Mkv.ReadFrom(new MemoryStream(file, false), 1, from, to, NoLimit, CancellationToken.None);
 
     private static readonly Line[] Lines =
     [
@@ -169,15 +169,197 @@ public class MkvTests
     [Fact]
     public void GivesUp()
     {
-        Assert.Null(Mkv.ReadFrom(new MemoryStream(Encoding.ASCII.GetBytes("not a matroska file at all"), false), 1, 0, 10, CancellationToken.None));
+        Assert.Null(Mkv.ReadFrom(new MemoryStream(Encoding.ASCII.GetBytes("not a matroska file at all"), false), 1, 0, 10, NoLimit, CancellationToken.None));
         // A position the file can't have (as a FileStream answers one that
         // overflowed to a negative number): null, for ffmpeg to read it.
-        Assert.Null(Mkv.ReadFrom(new Strict(File(10, Lines)), 1, 0, 10, CancellationToken.None));
-        Assert.Null(Mkv.ReadFrom(new MemoryStream(File(5, Lines), false), 0, 0, 10, CancellationToken.None)); // the video track
+        Assert.Null(Mkv.ReadFrom(new Strict(File(10, Lines)), 1, 0, 10, NoLimit, CancellationToken.None));
+        Assert.Null(Mkv.ReadFrom(new MemoryStream(File(5, Lines), false), 0, 0, 10, NoLimit, CancellationToken.None)); // the video track
         var cut = File(5, Lines)[..^10]; // cut off inside its last cluster
         Assert.Null(Read(cut, 0, 10));
         var bzip = El(0x6D80, El(0x6240, El(0x5034, El(0x4254, UInt(1)))));
         Assert.Null(Read(File(5, Lines, encodings: bzip), 0, 10));
+    }
+
+    private const long NoLimit = long.MaxValue;
+
+    // ---- Hostile files --------------------------------------------------------
+
+    private const uint ClusterId = 0x1F43B675;
+
+    // Where the n-th element of that ID starts (its ID's first byte).
+    private static int At(byte[] file, uint id, int n = 0)
+    {
+        var pattern = Id(id);
+        for (var i = 0; i + pattern.Length <= file.Length; i++)
+        {
+            if (file.AsSpan(i, pattern.Length).SequenceEqual(pattern) && n-- == 0)
+            {
+                return i;
+            }
+        }
+
+        throw new InvalidOperationException("no such element");
+    }
+
+    // Says the element at `at` (its ID's first byte) is `size` bytes: its
+    // 8-byte size rewritten, nothing else.
+    private static void Claim(byte[] file, int at, uint id, long size) => Size(size).CopyTo(file, at + Id(id).Length);
+
+    // The size the element at `at` claims.
+    private static ulong ClaimedAt(byte[] file, int at, uint id)
+    {
+        ulong v = 0;
+        foreach (var b in file.AsSpan(at + Id(id).Length + 1, 7))
+        {
+            v = (v << 8) | b;
+        }
+
+        return v;
+    }
+
+    // Reads with the bytes this thread allocated meanwhile.
+    private static ((string Codec, List<MkvBlock> Blocks)? Read, long Allocated) Measured(byte[] file, double from, double to)
+    {
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var read = Read(file, from, to);
+        return (read, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    // A cluster that claims 2^50 bytes, its Timestamp 1.9 GB: within its
+    // cluster, but not within the file. Refused, with nothing allocated for
+    // it (it was a 1.9 GB buffer, then as much read).
+    [Fact]
+    public void HugeTimestampRefused()
+    {
+        var file = File(5, Lines);
+        var cluster = At(file, ClusterId);
+        Claim(file, cluster, ClusterId, 1L << 50);
+        Claim(file, cluster + 12, 0xE7, 1_900_000_000);
+        var (read, allocated) = Measured(file, 0, 10);
+        Assert.Null(read);
+        Assert.True(allocated < 16 << 20, $"{allocated} bytes allocated");
+    }
+
+    // The same, the cluster within the file this time: a Timestamp is at
+    // most 8 bytes, never read longer.
+    [Fact]
+    public void LongTimestampRefused()
+    {
+        var file = File(5, Lines);
+        var cluster = At(file, ClusterId);
+        Claim(file, cluster + 12, 0xE7, 100); // the cluster's video block is longer
+        Assert.Null(Read(file, 0, 10));
+    }
+
+    // A cluster that claims more than the file holds is refused before
+    // anything in it is read.
+    [Fact]
+    public void ClusterPastTheFileRefused()
+    {
+        var file = File(5, Lines);
+        Claim(file, At(file, ClusterId, 0), ClusterId, 1L << 50);
+        Assert.Null(Read(file, 0, 10));
+        // Once the cluster says its real size again, it reads.
+        Assert.NotNull(Read(File(5, Lines), 0, 10));
+    }
+
+    // A BlockGroup's BlockDuration of 1.9 GB, in a group and a cluster
+    // that claim enough to hold it: refused, nothing allocated for it.
+    [Fact]
+    public void HugeBlockDurationRefused()
+    {
+        var file = File(5, [new(0, 0, "x")]);
+        var cluster = At(file, ClusterId);
+        var group = cluster + 12 + 13 + (9 + 204); // cluster header, Timestamp, video SimpleBlock
+        Assert.Equal(0xA0, file[group]);
+        var duration = group + 9 + 9 + 5; // group header, Block (header, 4 + 1 bytes)
+        Assert.Equal(0x9B, file[duration]);
+        Claim(file, cluster, ClusterId, 1L << 50);
+        Claim(file, group, 0xA0, 1L << 49);
+        Claim(file, duration, 0x9B, 1_900_000_000);
+        var (read, allocated) = Measured(file, 0, 10);
+        Assert.Null(read);
+        Assert.True(allocated < 16 << 20, $"{allocated} bytes allocated");
+        // And one of 9 bytes, within everything: a duration is at most 8.
+        var nine = File(5, [new(0, 0, "x")]);
+        Assert.NotNull(Read(nine, 0, 10));
+        // Each grows by the 5 bytes the duration now takes of what follows.
+        Claim(nine, cluster, ClusterId, (long)ClaimedAt(nine, cluster, ClusterId) + 5);
+        Claim(nine, group, 0xA0, 14 + 9 + 9);
+        Claim(nine, duration, 0x9B, 9);
+        Assert.Null(Read(nine, 0, 10));
+    }
+
+    // Kept blocks have a total limit, checked as they're read: past it, the
+    // stretch is given up (ffmpeg, within its own output limit).
+    [Fact]
+    public void KeptBlocksLimited()
+    {
+        var big = new string('a', 1000);
+        var lines = Enumerable.Range(0, 20).Select(c => new Line(c, 0, big)).ToArray();
+        var file = File(20, lines);
+        var all = Mkv.ReadFrom(new MemoryStream(file, false), 1, 0, 30, 1 << 20, CancellationToken.None);
+        Assert.Equal(20, all!.Value.Blocks.Count);
+        Assert.Null(Mkv.ReadFrom(new MemoryStream(file, false), 1, 0, 30, 5000, CancellationToken.None));
+        // A limit below one block: not even that one is read.
+        Assert.Null(Mkv.ReadFrom(new MemoryStream(file, false), 1, 0, 30, 500, CancellationToken.None));
+        // It counts what was kept, not what was walked: a stretch of three
+        // blocks within the limit reads, the other blocks around it skipped.
+        var three = Mkv.ReadFrom(new MemoryStream(file, false), 1, 6, 9, 5000, CancellationToken.None);
+        Assert.Equal(3, three!.Value.Blocks.Count);
+    }
+
+    // The cancel (the time limit) is heeded inside one cluster: a single
+    // huge one of tiny elements no longer runs past it.
+    [Fact]
+    public void CancelledInsideACluster()
+    {
+        var voids = Enumerable.Repeat(El(0xEC), 100_000).SelectMany(v => v).ToArray();
+        var file = File(1, [new(0, 0, "x")]);
+        var cluster = At(file, ClusterId);
+        var clusterSize = (int)(file.Length - cluster - 12);
+        // The cluster's elements, then the voids, all of it the cluster's.
+        file = [.. file, .. voids];
+        Claim(file, cluster, ClusterId, clusterSize + voids.Length);
+        Assert.NotNull(Read(file, 0, 10)); // a valid file, read whole
+        using var cancel = new CancellationTokenSource();
+        var stream = new CancelsAt(file, cluster + 100_000, cancel);
+        Assert.ThrowsAny<OperationCanceledException>(() => Mkv.ReadFrom(stream, 1, 0, 10, NoLimit, cancel.Token));
+        Assert.True(stream.Position < file.Length, "read to its end");
+    }
+
+    // A stream that cancels once it's read past a position.
+    private sealed class CancelsAt(byte[] data, long at, CancellationTokenSource cancel) : MemoryStream(data, false)
+    {
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (Position > at)
+            {
+                cancel.Cancel();
+            }
+
+            return base.Read(buffer, offset, count);
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (Position > at)
+            {
+                cancel.Cancel();
+            }
+
+            return base.Read(buffer);
+        }
+
+        public override int ReadByte()
+        {
+            if (Position > at)
+            {
+                cancel.Cancel();
+            }
+
+            return base.ReadByte();
+        }
     }
 
     // A stream that refuses every position after the first cluster, as a

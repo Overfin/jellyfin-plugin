@@ -4,11 +4,12 @@ The plugin runs inside Jellyfin, with all of Jellyfin's rights, so it keeps to
 these rules. A change that breaks one is a bug. Overfin's own rules are in its
 [SECURITY.md](https://github.com/Overfin/server/blob/main/SECURITY.md).
 
-1. Every `/Overfin/` route is for Overfin alone. Jellyfin's administrator
-   policy refuses everyone who isn't an administrator (401, 403); then only an
-   API key whose token's SHA-256 is the one Overfin set in the plugin's
-   configuration gets in, compared in constant time; any other administrator
-   gets a 404. Until Overfin sets it, no one gets in.
+1. Every `/Overfin/` route is for Overfin alone. Only an API key whose
+   token's SHA-256 is the one Overfin set in the plugin's configuration gets
+   in, compared in constant time; anyone else (another administrator, a
+   user, no one signed in) gets a bare 404, as an unknown route does. That
+   check runs first, before the request is read: a malformed request from
+   anyone else is a 404 too. Until Overfin sets it, no one gets in.
 2. The plugin only reads: it never changes an item, a user, a setting or a
    file, and never writes into media folders.
    - Exception: for Overfin's deliveries (rule 8) it starts, keeps alive
@@ -31,7 +32,9 @@ these rules. A change that breaks one is a bug. Overfin's own rules are in its
 6. It runs only Jellyfin's own ffmpeg, without a shell, with fixed
    arguments: the item, version and track by Jellyfin's IDs, times as numbers
    it checked, the path Jellyfin keeps for the file, always read as a file.
-   Never a URL, and nothing else from a request. Only files on disk: a track
+   Never a URL, and nothing else from a request; ffmpeg may open nothing but
+   files (`-protocol_whitelist file`), so a file that names URLs (a playlist
+   posing as subtitles) is never fetched. Only files on disk: a track
    Jellyfin marks as from the network is refused. Each run has a 30-second
    time limit and an output size limit (5 MB of text, 64 MB of pictures), and
    at most four run at once.
@@ -39,7 +42,10 @@ these rules. A change that breaks one is a bug. Overfin's own rules are in its
    subtitles, read only. Every size is checked against the element that holds
    it and against fixed limits: 16 MB for the file's headers, 64 MB for its
    index, 4 MB for a subtitle block (16 MB once uncompressed), 4 GB walked for
-   one stretch. It runs within the same time limit and four-at-once as ffmpeg
+   one stretch, and the stretch's output limit (rule 6) for all the blocks it
+   keeps, counted as they're read. No element may be larger than what's left
+   of the file, and nothing is allocated for a size the file only claims. It
+   runs within the same time limit and four-at-once as ffmpeg
    (rule 6). Anything it doesn't expect, it leaves to ffmpeg.
 8. Deliveries take Jellyfin's IDs and closed values only: segments `ts` or
    `mp4`; a picture copied or converted to h264, hevc or av1, 144 to 4320

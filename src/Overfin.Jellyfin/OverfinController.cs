@@ -28,7 +28,7 @@ public record ChangesAnswer(string Generation, long Last, bool Reset, List<Chang
 /// <summary>The plugin's routes, for Overfin alone.</summary>
 [ApiController]
 [Route("Overfin")]
-[Authorize(Policy = "RequiresElevation")]
+[AllowAnonymous] // OverfinOnly decides, first: a 404 to anyone else
 [OverfinOnly]
 public class OverfinController : ControllerBase
 {
@@ -278,7 +278,9 @@ public class OverfinController : ControllerBase
     {
         try
         {
-            if (Mkv.Read(path, fileIndex, from, to, cancel) is not { } read || StretchOutput.FormatOf(read.Codec) != format)
+            // The blocks kept are held to the same limit as the output,
+            // while they're read: a track of many large blocks gives up early.
+            if (Mkv.Read(path, fileIndex, from, to, max, cancel) is not { } read || StretchOutput.FormatOf(read.Codec) != format)
             {
                 return null;
             }

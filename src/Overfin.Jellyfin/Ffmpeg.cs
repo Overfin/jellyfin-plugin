@@ -86,6 +86,13 @@ internal static class Ffmpeg
                 cancel.ThrowIfCancellationRequested();
                 return ([], RunFailure.TooSlow);
             }
+            finally
+            {
+                // Whatever ended the read (a pipe error as well as a
+                // cancel): ffmpeg doesn't outlive it. Disposing the Process
+                // object leaves the process itself running.
+                Kill(process);
+            }
         }
         finally
         {
@@ -95,7 +102,9 @@ internal static class Ffmpeg
 
     /// <summary>
     /// Runs other work on a file within the same limits: a slot among the
-    /// few, the time limit. Its value, or why there's none.
+    /// few, the time limit. Its value, or why there's none. The work must
+    /// heed its token: its slot is kept until it has really ended, so work
+    /// past its time never runs beside the few.
     /// </summary>
     public static async Task<(T? Value, RunFailure Failure)> Within<T>(Func<CancellationToken, T?> work, CancellationToken cancel)
         where T : class
@@ -107,6 +116,8 @@ internal static class Ffmpeg
             limit.CancelAfter(TimeLimit);
             try
             {
+                // The work itself is awaited, never abandoned at the limit:
+                // it stops on its token, and the slot is released after it.
                 return (await Task.Run(() => work(limit.Token), limit.Token).ConfigureAwait(false), RunFailure.None);
             }
             catch (OperationCanceledException)
@@ -125,9 +136,12 @@ internal static class Ffmpeg
     {
         try
         {
-            process.Kill(entireProcessTree: true);
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
         }
-        catch (InvalidOperationException)
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             // It had ended already.
         }

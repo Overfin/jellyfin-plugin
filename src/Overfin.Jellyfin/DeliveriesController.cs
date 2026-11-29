@@ -19,7 +19,7 @@ public sealed record RefusedAnswer(string Refused);
 /// </summary>
 [ApiController]
 [Route("Overfin")]
-[Authorize(Policy = "RequiresElevation")]
+[AllowAnonymous] // OverfinOnly decides, first: a 404 to anyone else
 [OverfinOnly]
 public partial class DeliveriesController : ControllerBase
 {

@@ -36,6 +36,7 @@ internal static class Frame
         [
             "-nostdin", "-hide_banner", "-loglevel", "error",
             "-ss", at.ToString("0.###", CultureInfo.InvariantCulture),
+            "-protocol_whitelist", "file", // the file only, nothing it names
             "-i", "file:" + path,
             "-map", "0:V:0", "-frames:v", "1", "-vf", filter,
             "-q:v", "3", "-f", "mjpeg", "pipe:1",

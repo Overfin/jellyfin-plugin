@@ -82,4 +82,25 @@ public class FfmpegTests
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Ffmpeg.Within<string>(_ => "never", cancel.Token));
     }
+
+    // Cancelled, Within answers only once the work has ended: its slot is
+    // never handed to another while it still reads.
+    [Fact]
+    public async Task WorkEndsBeforeItsSlotIsFreed()
+    {
+        using var cancel = new CancellationTokenSource();
+        var ended = false;
+        var within = Ffmpeg.Within<string>(token =>
+        {
+            token.WaitHandle.WaitOne();
+            Thread.Sleep(300); // still reading a little after the cancel
+            ended = true;
+            token.ThrowIfCancellationRequested();
+            return "late";
+        }, cancel.Token);
+        await Task.Delay(100);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => within);
+        Assert.True(ended);
+    }
 }
