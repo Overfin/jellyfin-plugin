@@ -208,6 +208,34 @@ public class DeliveriesTests
         }
     }
 
+    // The first segment by the playlist's own durations: a stream that
+    // copies the picture is cut at its keyframes, not every 6 seconds
+    // (2026-11-29: at 01:07:30 of a 4K film, the guess by 6 s was segment
+    // 676, which starts at 01:19:28; the player's own was 576).
+    [Fact]
+    public void FirstSegmentByDurations()
+    {
+        var b = new System.Text.StringBuilder("#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"hls1/main/-1.mp4\"\n");
+        for (var i = 0; i < 1000; i++)
+        {
+            b.Append(System.Globalization.CultureInfo.InvariantCulture, $"#EXTINF:{(i % 2 == 0 ? 6.006 : 8.008)}, nodesc\nhls1/main/{i}.mp4?runtimeTicks={i}\n");
+        }
+
+        b.Append("#EXT-X-ENDLIST\n");
+        var p = b.ToString();
+        Assert.Equal(0, DeliveryRules.FirstSegment(p, 0, 1000));
+        Assert.Equal(0, DeliveryRules.FirstSegment(p, System.TimeSpan.FromSeconds(6).Ticks, 1000));
+        Assert.Equal(1, DeliveryRules.FirstSegment(p, System.TimeSpan.FromSeconds(6.1).Ticks, 1000));
+        Assert.Equal(2, DeliveryRules.FirstSegment(p, System.TimeSpan.FromSeconds(14.1).Ticks, 1000));
+        // About 01:07:30 (4050.1 s): 289 pairs of 14.014 s end at 4050.046 s,
+        // where segment 578 starts; by 6 s it would have been 675.
+        Assert.Equal(578, DeliveryRules.FirstSegment(p, System.TimeSpan.FromSeconds(4050.1).Ticks, 1000));
+        Assert.Equal(999, DeliveryRules.FirstSegment(p, System.TimeSpan.FromDays(1).Ticks, 1000));
+        // Without durations, the guess by 6 s, within the list.
+        Assert.Equal(2, DeliveryRules.FirstSegment("#EXTM3U\na.mp4\nb.mp4\nc.mp4\n", System.TimeSpan.FromSeconds(13).Ticks, 3));
+        Assert.Equal(2, DeliveryRules.FirstSegment("#EXTM3U\na.mp4\nb.mp4\nc.mp4\n", System.TimeSpan.FromHours(1).Ticks, 3));
+    }
+
     [Fact]
     public void SegmentsOfAPlaylist()
     {

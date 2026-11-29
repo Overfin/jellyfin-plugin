@@ -268,7 +268,7 @@ public sealed class Deliveries : BackgroundService
         Task<bool>? warm = null;
         try
         {
-            var first = (int)Math.Clamp(o.StartTicks / TimeSpan.TicksPerSecond / DeliveryRules.SegmentSeconds, 0, segments.Count - 1);
+            var first = DeliveryRules.FirstSegment(playlist, o.StartTicks, segments.Count);
             segmentCts.CancelAfter(TimeSpan.FromSeconds(90));
             warm = Warm(root + segments[first], token, segmentCts.Token);
 
@@ -791,6 +791,64 @@ internal static class DeliveryRules
         }
 
         return string.Join('&', q.Select(p => p.Item1 + "=" + Uri.EscapeDataString(p.Item2)));
+    }
+
+    /// <summary>
+    /// The segment of a media playlist that holds startTicks, by the
+    /// playlist's own durations (#EXTINF). A stream that copies the picture
+    /// is cut at its keyframes, so its segments aren't SegmentSeconds long
+    /// (often 7 or 8 s): a segment picked as startTicks / SegmentSeconds
+    /// lands minutes past the position, ffmpeg starts there, and Jellyfin
+    /// starts it again when the player asks for its own. Without durations
+    /// (a playlist of another form), that guess; always within count.
+    /// </summary>
+    internal static int FirstSegment(string playlist, long startTicks, int count)
+    {
+        var durations = new List<double>();
+        double? pending = null;
+        foreach (var line in playlist.Split('\n'))
+        {
+            var l = line.Trim();
+            if (l.StartsWith("#EXTINF:", StringComparison.Ordinal))
+            {
+                var value = l["#EXTINF:".Length..].Split(',')[0];
+                pending = double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d > 0 && double.IsFinite(d) ? d : null;
+            }
+            else if (l.Length > 0 && !l.StartsWith('#'))
+            {
+                if (pending is not { } d)
+                {
+                    durations = null;
+                    break;
+                }
+
+                durations.Add(d);
+                pending = null;
+            }
+        }
+
+        if (count <= 0)
+        {
+            return 0;
+        }
+
+        if (durations is null || durations.Count != count)
+        {
+            return (int)Math.Clamp(startTicks / TimeSpan.TicksPerSecond / SegmentSeconds, 0, count - 1);
+        }
+
+        var at = (double)startTicks / TimeSpan.TicksPerSecond;
+        var start = 0.0;
+        for (var i = 0; i < count; i++)
+        {
+            start += durations[i];
+            if (at < start)
+            {
+                return i;
+            }
+        }
+
+        return count - 1;
     }
 
     // The segments' URIs of a media playlist, in order (the init segment
