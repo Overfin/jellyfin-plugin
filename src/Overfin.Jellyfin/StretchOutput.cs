@@ -23,9 +23,9 @@ internal static partial class StretchOutput
     };
 
     /// <summary>
-    /// WebVTT from text blocks: SRT's text as it is, ASS's and SSA's text
-    /// field with its overrides taken off. A block without a duration lasts
-    /// until the next, at most five seconds.
+    /// WebVTT from text blocks: SRT's and WebVTT's text, ASS's and SSA's
+    /// text field, their ASS tags turned into WebVTT's (AssTags). A block
+    /// without a duration lasts until the next, at most five seconds.
     /// </summary>
     public static byte[] WebVtt(string codec, List<MkvBlock> blocks)
     {
@@ -37,8 +37,10 @@ internal static partial class StretchOutput
             var text = Encoding.UTF8.GetString(b.Data).Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
             if (ass)
             {
-                text = AssText(text);
+                text = AssField(text);
             }
+
+            (text, var settings) = AssTags.ToWebVtt(text, raw: ass);
 
             // One cue: no blank line inside it, no timing arrow in its text.
             var lines = new List<string>();
@@ -59,54 +61,20 @@ internal static partial class StretchOutput
             var end = b.Duration is { } d && d > 0
                 ? b.Start + d
                 : Math.Min(i + 1 < blocks.Count ? blocks[i + 1].Start : double.MaxValue, b.Start + 5);
-            vtt.Append('\n').Append(Time(b.Start)).Append(" --> ").Append(Time(end)).Append('\n');
+            vtt.Append('\n').Append(Time(b.Start)).Append(" --> ").Append(Time(end)).Append(settings).Append('\n');
             vtt.Append(string.Join('\n', lines)).Append('\n');
         }
 
         return Encoding.UTF8.GetBytes(vtt.ToString());
     }
 
-    // AssText is an ASS or SSA block's text: its ninth field (ReadOrder,
-    // Layer or Marked, Style, Name, MarginL, MarginR, MarginV, Effect, Text),
-    // without {overrides} nor drawings (what follows \p1 until \p0: shapes,
-    // not words); \N and \n are new lines, \h a space.
-    internal static string AssText(string block)
+    // AssField is an ASS or SSA block's text field: its ninth (ReadOrder,
+    // Layer or Marked, Style, Name, MarginL, MarginR, MarginV, Effect, Text).
+    internal static string AssField(string block)
     {
         var fields = block.Split(',', 9);
-        var text = fields.Length == 9 ? fields[8] : block;
-        var kept = new StringBuilder();
-        var drawing = false;
-        var at = 0;
-        foreach (Match m in Overrides().Matches(text))
-        {
-            if (!drawing)
-            {
-                kept.Append(text, at, m.Index - at);
-            }
-
-            var modes = DrawingMode().Matches(m.Value);
-            if (modes.Count > 0)
-            {
-                drawing = modes[^1].Groups[1].Value.TrimStart('0').Length > 0;
-            }
-
-            at = m.Index + m.Length;
-        }
-
-        if (!drawing)
-        {
-            kept.Append(text, at, text.Length - at);
-        }
-
-        return kept.ToString().Replace("\\N", "\n", StringComparison.Ordinal).Replace("\\n", "\n", StringComparison.Ordinal)
-            .Replace("\\h", " ", StringComparison.Ordinal);
+        return fields.Length == 9 ? fields[8] : block;
     }
-
-    [GeneratedRegex(@"\{[^}]*\}")]
-    private static partial Regex Overrides();
-
-    [GeneratedRegex(@"\\p(\d+)")]
-    private static partial Regex DrawingMode();
 
     private static string Time(double s)
     {
