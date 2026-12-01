@@ -21,9 +21,8 @@ these rules. A change that breaks one is a bug. Overfin's own rules are in its
      loopback address, for the delivery's media playlist and first
      segment, with the key Overfin's request carried (no other
      credential), following no redirect.
-4. Its answers carry only what each route says: no paths and no user data;
-   file and folder names only from the index's route (a film's file and
-   folder, a series' folder, an episode's file). A delivery's answer is its ID, closed values
+4. Its answers carry only what each route says: no paths, no file or folder
+   names and no user data. A delivery's answer is its ID, closed values
    and Jellyfin's media playlist (segment addresses relative to Jellyfin's
    own route, no key in them).
 5. It's built from source into Overfin's backend image, at the commit Overfin

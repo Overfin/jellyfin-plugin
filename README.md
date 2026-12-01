@@ -8,13 +8,6 @@ installs it by hand, and it answers no one but Overfin.
 What it does:
 
 - `GET /Overfin/Info`: its version and Jellyfin's.
-- `GET /Overfin/Items?after=&limit=` (or `?ids=`): the library's films,
-  series, seasons and episodes as Overfin's index keeps them, by ID, so
-  pages never shift. Never a path: a film's file and folder names, a
-  series' folder name, an episode's file name.
-- `GET /Overfin/Changes?generation=&since=`: Jellyfin's own library events
-  (added, changed, removed), numbered, kept in memory: a new generation at
-  each start, when Overfin reads the library again.
 - `GET /Overfin/Encoders`: what this Jellyfin encodes now (codecs, on a GPU
   or not, tone mapping or not).
 - `POST /Overfin/Deliveries`: a remux or a transcode made by Jellyfin's own
