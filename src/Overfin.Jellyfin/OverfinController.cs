@@ -32,22 +32,15 @@ public record ChangesAnswer(string Generation, long Last, bool Reset, List<Chang
 [OverfinOnly]
 public class OverfinController : ControllerBase
 {
-    /// <summary>The most a stretch of text may weigh, as WebVTT.</summary>
-    private const int MaxText = 5 << 20;
-
-    /// <summary>The most a stretch of pictures (PGS) may weigh.</summary>
-    private const int MaxPictures = 64 << 20;
-
     private readonly IServerApplicationHost _host;
     private readonly ILibraryManager _library;
     private readonly IMediaSourceManager _sources;
     private readonly IMediaEncoder _encoder;
-    private readonly ISubtitleEncoder _subtitles;
     private readonly ChangeFeed _feed;
     private readonly SegmentReader _segments;
     private readonly ILogger<OverfinController> _log;
 
-    public OverfinController(IServerApplicationHost host, ILibraryManager library, IMediaSourceManager sources, IMediaEncoder encoder, ISubtitleEncoder subtitles, ChangeFeed feed, SegmentReader segments, ILogger<OverfinController> log)
+    public OverfinController(IServerApplicationHost host, ILibraryManager library, IMediaSourceManager sources, IMediaEncoder encoder, ChangeFeed feed, SegmentReader segments, ILogger<OverfinController> log)
     {
         _log = log;
         _segments = segments;
@@ -55,7 +48,6 @@ public class OverfinController : ControllerBase
         _library = library;
         _sources = sources;
         _encoder = encoder;
-        _subtitles = subtitles;
         _feed = feed;
     }
 
@@ -147,88 +139,6 @@ public class OverfinController : ControllerBase
     public ActionResult<InfoAnswer> Info() =>
         new InfoAnswer(typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "", _host.ApplicationVersionString);
 
-    /// <summary>
-    /// GET /Overfin/Subtitles/{item}/{source}/{index}?from=&amp;to=: the
-    /// subtitles of one track between two times (seconds from the file's start),
-    /// read from there rather than from the start of the file. Text comes as
-    /// WebVTT, pictures (PGS) as a .sup stream, copied. Only tracks in files
-    /// on disk: a stream from the network is a 404, never fetched.
-    /// </summary>
-    [HttpGet("Subtitles/{item:guid}/{source}/{index:int}")]
-    public async Task<IActionResult> Subtitles(Guid item, string source, int index, [FromQuery] double from, [FromQuery] double to, CancellationToken cancel)
-    {
-        if (!Stretch.Valid(from, to) || index < 0)
-        {
-            return NotFound();
-        }
-
-        var video = _library.GetItemById(item);
-        var media = video is null ? null : _sources.GetStaticMediaSources(video, false).FirstOrDefault(s => s.Id == source);
-        var track = media?.MediaStreams.FirstOrDefault(s => s.Index == index && s.Type == MediaStreamType.Subtitle);
-        if (media is null || track is null || media.Protocol != MediaProtocol.File)
-        {
-            return NotFound();
-        }
-
-        var format = Stretch.FormatOf(track.Codec);
-        var path = track.IsExternal ? track.Path : media.Path;
-        if (format is null || string.IsNullOrEmpty(path))
-        {
-            return NotFound();
-        }
-
-        var fileIndex = track.IsExternal ? 0 : Stretch.FileIndex(media.MediaStreams.Select(s => (s.Index, s.IsExternal)), index);
-        if (fileIndex < 0)
-        {
-            return NotFound();
-        }
-
-        var max = format == StretchFormat.Sup ? MaxPictures : MaxText;
-        var contentType = format == StretchFormat.Sup ? "application/octet-stream" : "text/vtt; charset=utf-8";
-
-        // A track inside a Matroska file: read from the file's own index, which
-        // stops at the stretch's end whatever the track; ffmpeg otherwise.
-        if (!track.IsExternal)
-        {
-            var (fromMkv, mkvFailure) = await Ffmpeg.Within(token => FromMkv(path, fileIndex, from, to, format.Value, max, token), cancel).ConfigureAwait(false);
-            if (mkvFailure == RunFailure.TooSlow)
-            {
-                return StatusCode(StatusCodes.Status504GatewayTimeout);
-            }
-
-            if (fromMkv is not null)
-            {
-                return File(fromMkv, contentType);
-            }
-        }
-
-        // A text file of its own may not be UTF-8 (French .srt files often
-        // are Windows-1252): its character set as Jellyfin tells it, else
-        // ffmpeg drops each line it can't read.
-        string? charset = null;
-        if (track.IsExternal && format == StretchFormat.WebVtt)
-        {
-            try
-            {
-                charset = await _subtitles.GetSubtitleFileCharacterSet(track, track.Language, media, cancel).ConfigureAwait(false);
-            }
-            catch (Exception e) when (e is not OperationCanceledException)
-            {
-                charset = null; // as before: ffmpeg reads it as UTF-8
-            }
-        }
-
-        var matroska = !track.IsExternal && Stretch.IsMatroska(media.Container);
-        var args = Stretch.Arguments(path, track.IsExternal, fileIndex, from, to, format.Value, charset, matroska);
-        var (output, failure) = await Ffmpeg.Run(_encoder.EncoderPath, args, max, cancel).ConfigureAwait(false);
-        if (failure != RunFailure.None)
-        {
-            return StatusCode(failure == RunFailure.TooSlow ? StatusCodes.Status504GatewayTimeout : StatusCodes.Status502BadGateway);
-        }
-
-        return File(output, contentType);
-    }
-
     /// <summary>The most a frame may weigh, as a JPEG.</summary>
     private const int MaxFrame = 10 << 20;
 
@@ -270,27 +180,5 @@ public class OverfinController : ControllerBase
 
         // A moment past the end gives no frame.
         return output.Length == 0 ? NotFound() : File(output, "image/jpeg");
-    }
-
-    // FromMkv reads a stretch with the Matroska reader; null when the file or
-    // the track isn't one it reads, or the result isn't what was asked.
-    private static byte[]? FromMkv(string path, int fileIndex, double from, double to, StretchFormat format, int max, CancellationToken cancel)
-    {
-        try
-        {
-            // The blocks kept are held to the same limit as the output,
-            // while they're read: a track of many large blocks gives up early.
-            if (Mkv.Read(path, fileIndex, from, to, max, cancel) is not { } read || StretchOutput.FormatOf(read.Codec) != format)
-            {
-                return null;
-            }
-
-            var bytes = format == StretchFormat.Sup ? StretchOutput.Sup(read.Blocks) : StretchOutput.WebVtt(read.Codec, read.Blocks);
-            return bytes.Length <= max ? bytes : null;
-        }
-        catch (Exception e) when (e is System.IO.IOException or System.IO.InvalidDataException or UnauthorizedAccessException)
-        {
-            return null;
-        }
     }
 }

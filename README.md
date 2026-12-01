@@ -8,14 +8,6 @@ installs it by hand, and it answers no one but Overfin.
 What it does:
 
 - `GET /Overfin/Info`: its version and Jellyfin's.
-- `GET /Overfin/Subtitles/{item}/{source}/{index}?from=&to=`: one subtitle
-  track between two times (seconds, at most ten minutes), read from that
-  point of the file instead of the whole file: text as WebVTT, pictures
-  (PGS) copied as they are. Matroska and WebM files are read from their own
-  index by the plugin, which stops at the stretch's end whatever the track
-  (ffmpeg can't, on a track with few lines); other files go through
-  Jellyfin's ffmpeg.
-
 - `GET /Overfin/Frame/{item}/{source}?at=`: one frame of a video at a
   moment, as a JPEG at most 1920 pixels wide, HDR mapped to standard range
   with Jellyfin's own tone mapping: for episodes TMDB has no picture for.
