@@ -244,15 +244,4 @@ public class DeliveriesTests
         Assert.True(Made.IsOutputStem("fc64eea8dbc7b5a7121231a64a85e08a"));
         Assert.False(Made.IsOutputStem("../etc"));
     }
-
-    [Fact]
-    public void TasksThatMakeSegments()
-    {
-        Assert.True(SegmentRules.MakesSegments("TaskExtractMediaSegments", "Media Segment Scan"));
-        Assert.True(SegmentRules.MakesSegments("CPBIntroSkipperDetectIntroductions", "Detect Intros"));
-        Assert.False(SegmentRules.MakesSegments("DeleteTranscodeFiles", "Clean Transcode Directory"));
-        var a = new List<IndexSegment> { new("s", "Intro", 0, 10), new("s", "Outro", 90, 100) };
-        Assert.Equal(SegmentRules.Digest(a), SegmentRules.Digest(Enumerable.Reverse(a)));
-        Assert.NotEqual(SegmentRules.Digest(a), SegmentRules.Digest(a.Take(1)));
-    }
 }

@@ -143,9 +143,6 @@ public sealed class ServiceRegistrator : IPluginServiceRegistrator
     {
         serviceCollection.AddSingleton<ChangeFeed>();
         serviceCollection.AddHostedService<ChangeFeedHook>();
-        serviceCollection.AddSingleton<SegmentReader>();
-        serviceCollection.AddHostedService<SegmentIndex>();
-        serviceCollection.AddHostedService<SegmentWatch>();
         serviceCollection.AddSingleton<Deliveries>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<Deliveries>());
     }

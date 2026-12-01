@@ -37,8 +37,7 @@ public sealed record IndexItem(
     long? RunTimeTicks,
     string? FolderName,
     string? FileName,
-    List<IndexStream>? MediaStreams,
-    List<IndexSegment>? Segments = null);
+    List<IndexStream>? MediaStreams);
 
 /// <summary>An audio or subtitle track, as the index reads its languages;
 /// or the video, as the index names it (its size, codec and range).</summary>
@@ -153,7 +152,7 @@ internal static class IndexItems
         string.CompareOrdinal(a.ToString("N"), b.ToString("N")) <= 0 ? a : b;
 
     /// <summary>The items among ids that are still in a library.</summary>
-    public static List<IndexItem> ByIds(ILibraryManager library, IEnumerable<Guid> ids, Func<BaseItem, List<IndexSegment>?>? segments = null)
+    public static List<IndexItem> ByIds(ILibraryManager library, IEnumerable<Guid> ids)
     {
         var libraries = Libraries(library).ToHashSet();
         var items = new List<IndexItem>();
@@ -165,7 +164,7 @@ internal static class IndexItems
             }
 
             var folder = library.GetCollectionFolders(item).Select(f => f.Id).Where(libraries.Contains).Aggregate(Guid.Empty, (a, b) => a == Guid.Empty ? b : Lower(a, b));
-            if (folder != Guid.Empty && Of(item, folder, segments) is { } it)
+            if (folder != Guid.Empty && Of(item, folder) is { } it)
             {
                 items.Add(it);
             }
@@ -181,11 +180,9 @@ internal static class IndexItems
             .Where(id => id != Guid.Empty);
 
     /// <summary>
-    /// An item as the index keeps it, a film's or an episode's media
-    /// segments by version with it when segments reads them; null for
-    /// another kind.
+    /// An item as the index keeps it; null for another kind.
     /// </summary>
-    internal static IndexItem? Of(BaseItem item, Guid libraryId, Func<BaseItem, List<IndexSegment>?>? segments = null)
+    internal static IndexItem? Of(BaseItem item, Guid libraryId)
     {
         var type = item switch
         {
@@ -257,8 +254,7 @@ internal static class IndexItems
             item.RunTimeTicks,
             folderName,
             fileName,
-            streams,
-            item is Movie or Episode ? segments?.Invoke(item) : null);
+            streams);
     }
 
     // The last name of a path, slashes or backslashes; null when there's none.

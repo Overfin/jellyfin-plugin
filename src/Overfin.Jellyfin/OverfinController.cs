@@ -36,13 +36,11 @@ public class OverfinController : ControllerBase
     private readonly ILibraryManager _library;
     private readonly IMediaSourceManager _sources;
     private readonly ChangeFeed _feed;
-    private readonly SegmentReader _segments;
     private readonly ILogger<OverfinController> _log;
 
-    public OverfinController(IServerApplicationHost host, ILibraryManager library, IMediaSourceManager sources, ChangeFeed feed, SegmentReader segments, ILogger<OverfinController> log)
+    public OverfinController(IServerApplicationHost host, ILibraryManager library, IMediaSourceManager sources, ChangeFeed feed, ILogger<OverfinController> log)
     {
         _log = log;
-        _segments = segments;
         _host = host;
         _library = library;
         _sources = sources;
@@ -56,9 +54,7 @@ public class OverfinController : ControllerBase
     /// GET /Overfin/Items?after=&amp;limit= : the films, series, seasons and
     /// episodes of every library, as Overfin's index keeps them, by ID, after
     /// `after`; or, with ids (at most 200, comma-separated), those of them
-    /// still in a library. Never a path (IndexItem). Films and episodes read
-    /// by ID come with their media segments, by version; a page by `after`
-    /// leaves them out (GET /Overfin/Segments).
+    /// still in a library. Never a path (IndexItem).
     /// </summary>
     [HttpGet("Items")]
     public ActionResult<IndexPage> Items([FromQuery] string? after, [FromQuery] int limit = 500, [FromQuery] string? ids = null)
@@ -79,7 +75,7 @@ public class OverfinController : ControllerBase
                 }
             }
 
-            return new IndexPage(IndexItems.ByIds(_library, list, x => _segments.Of(x)), null);
+            return new IndexPage(IndexItems.ByIds(_library, list), null);
         }
 
         if (limit < 1 || limit > MaxPage || (after is not null && !Guid.TryParseExact(after, "N", out _)))
@@ -88,23 +84,6 @@ public class OverfinController : ControllerBase
         }
 
         return IndexItems.Page(_library, after?.ToLowerInvariant(), limit, m => _log.LogInformation("{Times}", m));
-    }
-
-    /// <summary>
-    /// GET /Overfin/Segments?after=&amp;limit= : every film's and episode's
-    /// media segments (skip markers), by version, by ID after `after`, at
-    /// most `limit` items, those with none included. Read apart from the
-    /// index's pages, which leave them out.
-    /// </summary>
-    [HttpGet("Segments")]
-    public ActionResult<SegmentsPage> Segments([FromQuery] string? after, [FromQuery] int limit = 500)
-    {
-        if (limit < 1 || limit > MaxPage || (after is not null && !Guid.TryParseExact(after, "N", out _)))
-        {
-            return NotFound();
-        }
-
-        return _segments.Page(after?.ToLowerInvariant(), limit, m => _log.LogInformation("{Times}", m));
     }
 
     /// <summary>
