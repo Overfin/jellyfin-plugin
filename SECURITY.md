@@ -12,7 +12,7 @@ these rules. A change that breaks one is a bug. Overfin's own rules are in its
    anyone else is a 404 too. Until Overfin sets it, no one gets in.
 2. The plugin only reads: it never changes an item, a user, a setting or a
    file, and never writes into media folders.
-   - Exception: for Overfin's deliveries (rule 7) it starts, keeps alive
+   - Exception: for Overfin's deliveries (rule 6) it starts, keeps alive
      and stops Jellyfin's own transcodes, and deletes what is left of
      their files in Jellyfin's transcode folder only, by the names Jellyfin
      gave them.
@@ -29,16 +29,7 @@ these rules. A change that breaks one is a bug. Overfin's own rules are in its
 5. It's built from source into Overfin's backend image, at the commit Overfin
    pins (checked after the checkout), with its dependencies pinned; Overfin
    checks at start that the plugin's version is the one it ships.
-6. It runs only Jellyfin's own ffmpeg, without a shell, with fixed
-   arguments: the item and version by Jellyfin's IDs, a time as a number it
-   checked, the path Jellyfin keeps for the file, always read as a file.
-   Never a URL, and nothing else from a request; ffmpeg may open nothing but
-   files (`-protocol_whitelist file`). Only files on disk: a version
-   Jellyfin marks as from the network is refused. Each run has a 30-second
-   time limit and an output size limit (10 MB, a frame), and at most four
-   run at once. Subtitles are no longer read here: Overfin reads them
-   itself.
-7. Deliveries take Jellyfin's IDs and closed values only: segments `ts` or
+6. Deliveries take Jellyfin's IDs and closed values only: segments `ts` or
    `mp4`; a picture copied or converted to h264, hevc or av1, 144 to 4320
    lines, 0.1 to 200 Mb/s, tone mapped or not; an audio stream by index,
    copied or converted to aac, ac3, eac3, mp3, opus or flac, 1 to 8

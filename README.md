@@ -8,10 +8,6 @@ installs it by hand, and it answers no one but Overfin.
 What it does:
 
 - `GET /Overfin/Info`: its version and Jellyfin's.
-- `GET /Overfin/Frame/{item}/{source}?at=`: one frame of a video at a
-  moment, as a JPEG at most 1920 pixels wide, HDR mapped to standard range
-  with Jellyfin's own tone mapping: for episodes TMDB has no picture for.
-
 - `GET /Overfin/Items?after=&limit=` (or `?ids=`): the library's films,
   series, seasons and episodes as Overfin's index keeps them, by ID, so
   pages never shift. Never a path: a film's file and folder names, a

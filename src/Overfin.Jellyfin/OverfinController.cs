@@ -35,19 +35,17 @@ public class OverfinController : ControllerBase
     private readonly IServerApplicationHost _host;
     private readonly ILibraryManager _library;
     private readonly IMediaSourceManager _sources;
-    private readonly IMediaEncoder _encoder;
     private readonly ChangeFeed _feed;
     private readonly SegmentReader _segments;
     private readonly ILogger<OverfinController> _log;
 
-    public OverfinController(IServerApplicationHost host, ILibraryManager library, IMediaSourceManager sources, IMediaEncoder encoder, ChangeFeed feed, SegmentReader segments, ILogger<OverfinController> log)
+    public OverfinController(IServerApplicationHost host, ILibraryManager library, IMediaSourceManager sources, ChangeFeed feed, SegmentReader segments, ILogger<OverfinController> log)
     {
         _log = log;
         _segments = segments;
         _host = host;
         _library = library;
         _sources = sources;
-        _encoder = encoder;
         _feed = feed;
     }
 
@@ -138,47 +136,4 @@ public class OverfinController : ControllerBase
     [HttpGet("Info")]
     public ActionResult<InfoAnswer> Info() =>
         new InfoAnswer(typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "", _host.ApplicationVersionString);
-
-    /// <summary>The most a frame may weigh, as a JPEG.</summary>
-    private const int MaxFrame = 10 << 20;
-
-    /// <summary>
-    /// GET /Overfin/Frame/{item}/{source}?at=: one frame of that version at
-    /// that moment (seconds), as a JPEG at most 1920 pixels wide, HDR mapped
-    /// to standard range. Only files on disk: a stream from the network is a
-    /// 404, never fetched.
-    /// </summary>
-    [HttpGet("Frame/{item:guid}/{source}")]
-    public async Task<IActionResult> Frame(Guid item, string source, [FromQuery] double at, CancellationToken cancel)
-    {
-        if (!Jellyfin.Frame.Valid(at))
-        {
-            return NotFound();
-        }
-
-        var video = _library.GetItemById(item);
-        var media = video is null ? null : _sources.GetStaticMediaSources(video, false).FirstOrDefault(s => s.Id == source);
-        var stream = media?.MediaStreams.FirstOrDefault(s => s.Type == MediaStreamType.Video && !s.IsExternal);
-        if (media is null || stream is null || media.Protocol != MediaProtocol.File || string.IsNullOrEmpty(media.Path))
-        {
-            return NotFound();
-        }
-
-        // Past the end, when the length is known: no frame there (ffmpeg
-        // would fail, which reads as a failure, not "nothing at that moment").
-        if (media.RunTimeTicks is > 0 && at >= TimeSpan.FromTicks(media.RunTimeTicks.Value).TotalSeconds)
-        {
-            return NotFound();
-        }
-
-        var hdr = stream.VideoRange == VideoRange.HDR;
-        var (output, failure) = await Ffmpeg.Run(_encoder.EncoderPath, Jellyfin.Frame.Arguments(media.Path, at, hdr), MaxFrame, cancel).ConfigureAwait(false);
-        if (failure != RunFailure.None)
-        {
-            return StatusCode(failure == RunFailure.TooSlow ? StatusCodes.Status504GatewayTimeout : StatusCodes.Status502BadGateway);
-        }
-
-        // A moment past the end gives no frame.
-        return output.Length == 0 ? NotFound() : File(output, "image/jpeg");
-    }
 }

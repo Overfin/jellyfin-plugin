@@ -170,7 +170,6 @@ public class ControllerAccessTests
         {
             (HttpMethod.Post, "/Overfin/Deliveries", "{ not json"),
             (HttpMethod.Post, "/Overfin/Deliveries", "{\"ItemId\": 12}"),
-            (HttpMethod.Get, "/Overfin/Frame/" + Guid.NewGuid() + "/a?at=abc", null),
             (HttpMethod.Get, "/Overfin/Items?limit=abc", null),
             (HttpMethod.Get, "/Overfin/Info", null),
             (HttpMethod.Get, "/Overfin/Encoders", null),
